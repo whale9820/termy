@@ -2,11 +2,11 @@
 
 # Termy
 
-A native macOS SSH manager that idles at **22 MB of RAM**.
+A native macOS SSH manager that idles at **23 MB of RAM**.
 
 | | Termy | Termius |
 | --- | --- | --- |
-| Idle memory | **22 MB** | 200 MB+ (reported) |
+| Idle memory | **23 MB** | 200 MB+ (reported) |
 | App size | **4.6 MB** | 436 MB |
 | Built with | Swift and AppKit | Electron |
 | Processes at idle | **1** | Several Electron helpers |
@@ -22,6 +22,7 @@ About 95 times smaller on disk and the download is 2 MB.
 - Local and serial terminals
 - An (optionally agentic) AI agent that can run commands on the server
 - A [command line client](CLI.md) for macOS and Linux that share the same host format
+- Updates from GitHub, installed only when you say yes
 
 ## Install
 

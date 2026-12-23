@@ -37,6 +37,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let appMenu = section("Termy")
         appMenu.addItem(withTitle: "About Termy", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Check for Updates…", action: #selector(Workspace.checkForUpdates), keyEquivalent: "").target = workspace
         appMenu.addItem(withTitle: "Settings…", action: #selector(Workspace.settings), keyEquivalent: ",").target = workspace
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Termy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -66,6 +67,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         workspace?.reload()
+        workspace?.updater.poll()
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -75,6 +77,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         NSApp.terminate(nil)
         return false
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        workspace?.updater.finish()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

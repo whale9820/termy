@@ -3,17 +3,19 @@ import plistlib
 import runpy
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 os.chdir(Path(__file__).resolve().parent)
 version = runpy.run_path("termy")["VERSION"]
 run = subprocess.check_call
 Path(".build").mkdir(exist_ok=True)
-checks = [f"Sources/Termy/{name}.swift" for name in ("Host", "Views", "HostFields", "Inspector", "AgentHarness", "Chat", "EffortCatalog", "Subscription", "ACP", "ChatSettingsView")]
-run(["swiftc", *checks, "Tests/main.swift", "-o", ".build/check"])
+checks = [f"Sources/Termy/{name}.swift" for name in ("Host", "Views", "HostFields", "Inspector", "AgentHarness", "Chat", "EffortCatalog", "Subscription", "ACP", "ChatSettingsView", "Updater")]
 shutil.copy("Assets/ModelEfforts.json", ".build")
-run([".build/check"])
-run(["swift", "build", "-c", "release", "-Xswiftc", "-Osize"])
+with ThreadPoolExecutor() as pool:
+    checked = pool.submit(lambda: (run(["swiftc", *checks, "Tests/main.swift", "-o", ".build/check"]), run([".build/check"])))
+    run(["swift", "build", "-c", "release", "-Xswiftc", "-Osize"])
+    checked.result()
 sources = [path for path in Path("Sources/Termy").glob("*.swift") if path.name != "main.swift"]
 run(["swiftc", "-swift-version", "5", "-parse-as-library", "-module-name", "AppCheck", "-I", ".build/release/Modules", *sources,
      "Tests/app.swift", *Path(".build/release/SwiftTerm.build").glob("*.o"), "-o", ".build/app-check"])

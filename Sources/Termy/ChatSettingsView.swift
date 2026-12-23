@@ -13,6 +13,10 @@ enum Preferences {
         get { UserDefaults.standard.object(forKey: "agentSeparateShell") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "agentSeparateShell") }
     }
+    static var checkUpdates: Bool {
+        get { UserDefaults.standard.object(forKey: "checkUpdates") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "checkUpdates") }
+    }
     static var shareScreen: Bool {
         get { UserDefaults.standard.bool(forKey: "chatShareScreen") }
         set { UserDefaults.standard.set(newValue, forKey: "chatShareScreen") }
@@ -40,6 +44,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
     private let zoomValue = settingLabel("", 13, .semibold)
     private let share = NSSwitch()
     private let separate = NSSwitch()
+    private let updates = NSSwitch()
     private var zoom = Preferences.zoom
     private var chatVisited = false
     private var chatSaved = false
@@ -124,7 +129,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
 
         put(title, 184, 15, 372, 26)
         put(chatPage, 184, 52, 372, 255)
-        put(generalPage, 184, 52, 372, 255)
+        put(generalPage, 184, 52, 372, 316)
         chatPage.put(apiPage, 0, 0, 372, 170)
         apiPage.put(settingLabel("Base URL", 13, .medium), 0, 4, 200, 19)
         apiPage.box(url, 0, 27, 372, "link")
@@ -179,6 +184,13 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         separate.controlSize = .small
         separate.setAccessibilityLabel("Agentic coding harness")
         generalPage.put(separate, 334, 188, 38, 24)
+        generalPage.put(Surface(.line), 0, 252, 372, 1)
+        generalPage.put(settingLabel("Check for updates", 13, .medium), 0, 270, 300, 20)
+        generalPage.put(settingLabel("Look on GitHub and ask before installing.", 12, .regular, .secondary), 0, 290, 328, 18)
+        updates.state = Preferences.checkUpdates ? .on : .off
+        updates.controlSize = .small
+        updates.setAccessibilityLabel("Check for updates")
+        generalPage.put(updates, 334, 276, 38, 24)
 
         put(Surface(.line), 163, height - 58, 415, 1)
         put(footerNote, 184, height - 37, 206, 18)
@@ -408,6 +420,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
             Preferences.zoom = zoom
             Preferences.shareScreen = share.state == .on
             Preferences.separateShell = separate.state == .on
+            Preferences.checkUpdates = updates.state == .on
             end(.OK)
         } catch {
             if !generalPage.isHidden { select(ChatSettings.presets.firstIndex { $0.url == draft.baseURL } ?? ChatSettings.presets.count - 1) }

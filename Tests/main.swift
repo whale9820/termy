@@ -756,6 +756,49 @@ for invalid in ["-option", "user@host:65536", "host:0", "host:", "a@b@c", "user@
     assert((try? Host.quick(invalid)) == nil)
 }
 
+func updates() throws {
+    func feed(_ tag: String, digest: String = "sha256:00", host: String = "github.com") -> Data {
+        let assets = ["arm64", "x86_64"].map { arch in
+            let name = "Termy-\(tag.dropFirst())-\(arch).zip"
+            return ["name": name, "digest": digest, "browser_download_url": "https://\(host)/whale9820/termy/releases/download/\(tag)/\(name)"]
+        }
+        return try! JSONSerialization.data(withJSONObject: ["tag_name": tag, "assets": assets])
+    }
+    assert(try! Release.newer(feed("v1.10.0"), than: "1.9.9")?.version == "1.10.0")
+    for old in ["1.10.0", "1.10.1", "2.0.0"] { assert(try! Release.newer(feed("v1.10.0"), than: old) == nil) }
+    assert(try! Release.newer(feed("v1.10.0", host: "example.org"), than: "1.0.0") == nil)
+    assert(try! Release.newer(feed("v1.10.0", digest: ""), than: "1.0.0") == nil)
+    for bad in [feed("v1.10.0-beta"), feed("v../1.1"), Data("{}".utf8)] { assert((try? Release.newer(bad, than: "1.0.0")) == nil) }
+
+    let folder = FileManager.default.temporaryDirectory.appending(path: "termy-update-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    func shell(_ command: String) throws {
+        let process = try Process.run(URL(fileURLWithPath: "/bin/sh"), arguments: ["-ec", command, folder.path])
+        process.waitUntilExit()
+        assert(process.terminationStatus == 0)
+    }
+    let source = folder.appending(path: "source/Termy.app/Contents")
+    try FileManager.default.createDirectory(at: source.appending(path: "MacOS"), withIntermediateDirectories: true)
+    try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "app.termy.ssh", "CFBundleShortVersionString": "1.10.0", "CFBundleExecutable": "Termy"],
+                                       format: .xml, options: 0).write(to: source.appending(path: "Info.plist"))
+    try shell("cd \"$0\"; cp /usr/bin/true source/Termy.app/Contents/MacOS/Termy; codesign --force --sign - source/Termy.app 2>/dev/null; ditto -c -k --keepParent source/Termy.app update.zip; mkdir good wrong stale broken installed; cp -R source/Termy.app installed/; echo old > installed/Termy.app/old; echo x >> source/Termy.app/Contents/Info.plist; ditto -c -k --keepParent source/Termy.app broken.zip")
+    func digest(_ name: String) throws -> String {
+        "sha256:" + SHA256.hash(data: try Data(contentsOf: folder.appending(path: name))).map { String(format: "%02x", $0) }.joined()
+    }
+    let release = try Release.newer(feed("v1.10.0"), than: "1.0.0")!, other = try Release.newer(feed("v1.11.0"), than: "1.0.0")!
+    let archive = folder.appending(path: "update.zip"), broken = folder.appending(path: "broken.zip")
+    assert((try? release.unpack(archive, digest: "sha256:00", in: folder.appending(path: "wrong"))) == nil)
+    assert((try? FileManager.default.contentsOfDirectory(atPath: folder.appending(path: "wrong").path)) == [])
+    assert((try? other.unpack(archive, digest: digest("update.zip"), in: folder.appending(path: "stale"))) == nil)
+    assert((try? release.unpack(broken, digest: digest("broken.zip"), in: folder.appending(path: "broken"))) == nil)
+    let staged = try release.unpack(archive, digest: digest("update.zip"), in: folder.appending(path: "good"))
+    let installed = folder.appending(path: "installed/Termy.app")
+    try Updater.replace(installed, with: staged)
+    assert(!FileManager.default.fileExists(atPath: installed.appending(path: "old").path))
+    try shell("codesign --verify --strict \"$0/installed/Termy.app\"")
+}
+try updates()
+
 NSApplication.shared.setActivationPolicy(.prohibited)
 let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 750), styleMask: .borderless, backing: .buffered, defer: false)
 let panel = Inspector(Host(), new: true)

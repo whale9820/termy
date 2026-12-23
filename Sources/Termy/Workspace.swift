@@ -25,6 +25,7 @@ final class Workspace: Surface, NSTextFieldDelegate {
     weak var connectionSession: Session?
     var launcher: Launcher?
     var recent: [Destination] = []
+    let updater = Updater()
     lazy var cards = scrolling(grid)
     lazy var categories = scrolling(nav)
     lazy var quick = Button("Connect", bg: NSColor(0x323549)) { [weak self] in self?.quickConnect() }
@@ -73,6 +74,7 @@ final class Workspace: Surface, NSTextFieldDelegate {
             self?.show(nil)
         }
         connection.isHidden = true
+        updater.changed = { [weak self] in self?.refresh() }
         edit(hosts.first)
     }
 
@@ -85,6 +87,7 @@ final class Workspace: Surface, NSTextFieldDelegate {
         if newSize.width > 0 { refresh() }
     }
 
+    private var updateButton: Button?
     private let agentText = label("The agent is working in this terminal. Stop it to type.", 15, .medium)
     private let agentIcon = symbol("sparkles", 15, NSColor(0x70beff))
     private lazy var agentStop = Button("Stop", icon: "stop.fill", bg: .field, radius: 7) { [weak self] in self?.current?.chat?.cancel() }
@@ -146,7 +149,12 @@ final class Workspace: Surface, NSTextFieldDelegate {
         let width = w - left - 1 - (inspector == nil ? 0 : 341)
         put(dashboard, 0, 51, w, h)
         dashboard.put(sidebar, 0, 0, left, h)
-        sidebar.put(categories, 0, 0, left, h)
+        updateButton?.removeFromSuperview()
+        updateButton = updater.release.map { release in
+            sidebar.put(Button(updater.busy ? "Updating…" : "Update \(release.version)", icon: "arrow.down.circle.fill", bg: .blueAccent, radius: 7,
+                               hint: "Update Termy to \(release.version)") { [weak self] in self?.updater.install() }, 10, h - 44, left - 20, 34)
+        }
+        sidebar.put(categories, 0, 0, left, h - (updateButton == nil ? 0 : 54))
         dashboard.put(toolbar, left + 1, 0, width, 101)
         toolbar.put(searchBox, 8, 8, width - 16, 36)
         searchBox.put(search, 10, 9, width - 119, 20)
@@ -196,6 +204,8 @@ final class Workspace: Surface, NSTextFieldDelegate {
                            hint: "Toggle AI Chat (⌘I)") { [weak self] in self?.toggleChat() }, bounds.width - 46, 10, 36, 30)
         }
     }
+
+    @objc func checkForUpdates() { updater.check(quiet: false) }
 
     @objc func settings() { openSettings(chat: false) }
 
