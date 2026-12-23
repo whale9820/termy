@@ -26,11 +26,11 @@ About 95 times smaller on disk and the download is 2 MB.
 
 ## Install
 
-Download the zip from [Releases](https://github.com/whale9820/termy/releases/latest), unzip it and open Termy. Requires macOS 14 or later on Apple Silicon.
+Download the zip from [Releases](https://github.com/whale9820/termy/releases/latest), unzip it, move Termy to Applications and open it. Requires macOS 14 or later on Apple Silicon.
 
 The app is not notarized. Allow launch under System Settings → Privacy & Security → Open Anyway.
 
-To build it yourself with Swift 6.2 or newer and Python 3:
+To build it yourself and install it in Applications with Swift 6.2 or newer and Python 3:
 
 ```sh
 python3 build.py

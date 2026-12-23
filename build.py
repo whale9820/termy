@@ -38,7 +38,7 @@ info = dict(CFBundleName="Termy", CFBundleExecutable="Termy", CFBundleIconFile="
 (contents / "Info.plist").write_bytes(plistlib.dumps(info))
 run(["codesign", "--force", "--sign", "-", app])
 run(["codesign", "--verify", "--strict", app])
-destination = Path("Termy.app")
+destination = Path("/Applications/Termy.app")
 backups = Path(".build/previous")
 backups.mkdir(exist_ok=True)
 for backup in backups.glob("*.app"):
@@ -46,6 +46,6 @@ for backup in backups.glob("*.app"):
     if process.returncode == 1:
         shutil.rmtree(backup)
 if destination.exists():
-    destination.rename(backups / f"{destination.stat().st_ino}.app")
-app.rename(destination)
-print(destination.resolve())
+    shutil.move(destination, backups / f"{destination.stat().st_ino}.app")
+shutil.move(app, destination)
+print(destination)

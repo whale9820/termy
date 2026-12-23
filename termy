@@ -14,10 +14,10 @@ import unicodedata
 import uuid
 import warnings
 
-VERSION = "1.25.0"
+VERSION = "1.25.1"
 MAC = sys.platform == "darwin"
 SCRIPT = Path(__file__).resolve()
-APP = SCRIPT.with_name("Termy.app") / "Contents/MacOS/Termy"
+APP = Path("/Applications/Termy.app/Contents/MacOS/Termy")
 DIRECTORY = Path(os.environ.get("TERMY_DATA_DIR") or Path.home() / "Library/Application Support/Termy").absolute()
 FILE = DIRECTORY / "hosts.json"
 JSON = "--json" in sys.argv[1:]

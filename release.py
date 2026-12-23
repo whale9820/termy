@@ -10,6 +10,7 @@ if len(sys.argv) != 2 or not sys.argv[1].strip():
     sys.exit('usage: python3 release.py "What changed"')
 notes = sys.argv[1].strip()
 repo = "whale9820/termy"
+app = "/Applications/Termy.app"
 version = runpy.run_path("termy")["VERSION"]
 tag = f"v{version}"
 run = subprocess.check_call
@@ -33,11 +34,11 @@ if released and not quiet("git", "diff", "--cached", "--quiet", tag, "--", "Sour
 if not released:
     run([sys.executable, "build.py"])
     run([sys.executable, "Tests/cli.py"])
-    run(["codesign", "--verify", "--strict", "Termy.app"])
-    assert read("./termy", "--version") == read("Termy.app/Contents/MacOS/Termy", "--version") == f"Termy {version}"
+    run(["codesign", "--verify", "--strict", app])
+    assert read("./termy", "--version") == read(f"{app}/Contents/MacOS/Termy", "--version") == f"Termy {version}"
     archive = f".build/Termy-{version}-{platform.machine()}.zip"
     Path(archive).unlink(missing_ok=True)
-    run(["ditto", "-c", "-k", "--keepParent", "Termy.app", archive])
+    run(["ditto", "-c", "-k", "--keepParent", app, archive])
 if not quiet("git", "diff", "--cached", "--quiet"):
     run(["git", "commit", "--quiet", "-m", notes])
 run(["git", "push", "--quiet", "origin", "main"])
