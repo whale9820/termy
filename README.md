@@ -6,7 +6,7 @@ The Termius look, without the Electron. A native macOS SSH manager that idles at
 
 | | Termy | Termius |
 | --- | --- | --- |
-| Idle memory | **22 MB** | 200 MB+ ¹ |
+| Idle memory | **22 MB** | 200 MB+ (reported) |
 | App size | **4.6 MB** | 436 MB |
 | Built with | Swift and AppKit | Electron |
 | Processes at idle | **1** | Several Electron helpers |
@@ -33,11 +33,5 @@ To build it yourself with Swift 6.2 or newer and Python 3:
 ```sh
 python3 build.py
 ```
-
-## How it was measured
-
-Termy 1.23.1 on an M1 with macOS 26.4, idle on the Hosts screen with 12 saved hosts. Memory is the physical footprint from `vmmap -summary`, taken from a background build of the same code with an invisible window. Connected tabs add their own terminal buffers and `ssh` processes. App sizes compare Termy 1.23.1 with Termius 10.1.0.
-
-¹ Not measured here. [One comparison](https://dev.to/angga_prabuwisesa_0d016cd/built-a-ssh-client-that-uses-110th-ram-of-electron-apps-rust-tauri-v2-5b17) by a rival app's author lists 200 MB+, and [another article](https://www.pistack.xyz/posts/2026-10-28-ssh-client-managers-omnyssh-voltius-rustconn/) reports 649 MB. Neither gives its method.
 
 Termy is not affiliated with Termius. Product names and logos belong to their owners.
