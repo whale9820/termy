@@ -1,0 +1,4 @@
+.build/
+Termy.app/
+.DS_Store
+__pycache__/

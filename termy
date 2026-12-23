@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+import argparse
+import fcntl
+import getpass
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unicodedata
+import uuid
+import warnings
+
+VERSION = "1.23.1"
+MAC = sys.platform == "darwin"
+SCRIPT = Path(__file__).resolve()
+APP = SCRIPT.with_name("Termy.app") / "Contents/MacOS/Termy"
+DIRECTORY = Path(os.environ.get("TERMY_DATA_DIR") or Path.home() / "Library/Application Support/Termy").absolute()
+FILE = DIRECTORY / "hosts.json"
+JSON = "--json" in sys.argv[1:]
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        if any(arg.startswith("--password") for arg in sys.argv):
+            raise ValueError("Invalid arguments. Use --password without a value and enter it at the prompt.")
+        raise ValueError(message)
+
+
+def arguments():
+    parser = Parser(prog="termy", description="Manage Termy hosts and SSH sessions. HOST is a name, address or unique ID prefix.",
+                    epilog="Run termy help COMMAND for its options. ls and rm are short for list and delete.")
+    parser.add_argument("--version", "-V", "-v", action="version", version=f"Termy {VERSION}")
+    parser.add_argument("--json", action="store_true", help="print machine-readable results")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    commands.add_parser("doctor", help="check storage and local tools without connecting")
+    listing = commands.add_parser("list", help="list or search saved hosts")
+    listing.add_argument("query", nargs="*", help="match name, user, address, port and tags")
+    listing.add_argument("--tag")
+    listing.add_argument("--grid", action="store_true")
+    commands.add_parser("tags", help="list tags")
+    for action, help_text in [
+        ("show", "resolve a host and show its settings"),
+        ("add", "save an SSH destination"),
+        ("edit", "change settings, tags or credentials"),
+        ("delete", "remove a host and its saved password"),
+        ("connect", "run OpenSSH directly in this terminal"),
+        ("args", "print the OpenSSH arguments without secrets"),
+    ]:
+        p = commands.add_parser(action, help=help_text)
+        if action == "add":
+            p.add_argument("address", help="[user@]hostname or IP")
+        else:
+            p.add_argument("host")
+        if action == "edit":
+            p.add_argument("--address")
+        if action in ("add", "edit"):
+            p.add_argument("--label", "--name")
+            p.add_argument("-u", "--user")
+            p.add_argument("-p", "--port", type=int)
+            p.add_argument("--tags", help="comma-separated replacement, empty to clear")
+            p.add_argument("--icon", choices=["debian", "ubuntu", "terminal"])
+            auth = p.add_mutually_exclusive_group()
+            auth.add_argument("--key", help="private key file")
+            auth.add_argument("--password", action="store_true", help="prompt privately and save securely on this machine")
+            auth.add_argument("--clear-auth", action="store_true", help="forget saved password and key path")
+            p.add_argument("--connect", action="store_true", help="connect after saving")
+        if action == "delete":
+            p.add_argument("-y", "--yes", action="store_true", help="skip confirmation")
+        if action in ("add", "edit", "delete"):
+            p.add_argument("--dry-run", action="store_true", help="preview without changes")
+    tabs = commands.add_parser("open", help="open one or more hosts in Termy tmux tabs")
+    tabs.add_argument("hosts", nargs="+")
+    tabs.add_argument("-d", "--detach", action="store_true", help="open in background")
+    commands.add_parser("sessions", help="list SSH tabs")
+    commands.add_parser("attach", help="join or switch to a tab").add_argument("tab", type=int, nargs="?")
+    commands.add_parser("close", help="close one tab").add_argument("tab", type=int)
+    commands.add_parser("reconnect", help="restart a disconnected tab").add_argument("tab", type=int)
+    commands.add_parser("quit", help="disconnect all Termy CLI tabs").add_argument("-y", "--yes", action="store_true")
+    words = [arg for arg in sys.argv[1:] if arg != "--json"] or ["--help"]
+    if words[0] == "help":
+        words = [*words[1:], "--help"]
+    words[0] = {"version": "--version", "ls": "list", "rm": "delete"}.get(words[0], words[0])
+    return parser.parse_args(words)
+
+
+def safe(text):
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def emit(value):
+    if JSON:
+        print(json.dumps(value, ensure_ascii=False))
+    elif isinstance(value, dict):
+        for field, data in value.items():
+            print(f"{field:12} {safe(', '.join(data) if isinstance(data, list) else str(data))}")
+    else:
+        for row in value:
+            print(safe(row))
+
+
+def endpoint(host):
+    return "{user}@{address}:{port}".format(**host)
+
+
+def name(host):
+    return host["label"] or host["address"]
+
+
+def public(host):
+    result = {k: host[k] for k in ("id", "label", "address", "user", "port", "tags", "icon", "key")}
+    result["auth"] = "key" if host["key"] else "password" if host.get("secret") else "default"
+    return result
+
+
+def validate(host, check_key=True):
+    if not re.fullmatch(r"[a-zA-Z0-9_:][a-zA-Z0-9_.:-]*", host["address"]):
+        raise ValueError("Enter a hostname or IP address.")
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*\$?", host["user"]):
+        raise ValueError("Invalid SSH username.")
+    if type(host["port"]) is not int or not 1 <= host["port"] <= 65535:
+        raise ValueError("Port must be between 1 and 65535.")
+    key = host["key"]
+    if key and check_key and ("%" in key or "${" in key or not os.path.isabs(key)
+                              or not os.path.isfile(key) or not os.access(key, os.R_OK)):
+        raise ValueError("Choose a readable private key file.")
+
+
+def load():
+    try:
+        hosts = json.loads(FILE.read_bytes())
+    except FileNotFoundError:
+        return []
+    try:
+        if not isinstance(hosts, list):
+            raise ValueError()
+        ids = set()
+        for host in hosts:
+            ident = uuid.UUID(host["id"])
+            if ident in ids or not isinstance(host["tags"], list):
+                raise ValueError()
+            ids.add(ident)
+            if not all(isinstance(x, str) for x in [host["key"], host["icon"], host["label"], *host["tags"]]):
+                raise ValueError()
+            if host.get("secret") is not None:
+                uuid.UUID(host["secret"])
+                if host["key"]:
+                    raise ValueError()
+            validate(host, False)
+    except (KeyError, TypeError, AttributeError, ValueError) as error:
+        raise ValueError(f"Invalid host record in {FILE}") from error
+    return hosts
+
+
+def resolve(hosts, ref):
+    target = ref.casefold()
+    for matches in ([h for h in hosts if h["id"].casefold().startswith(target) and len(ref) >= 8],
+                    [h for h in hosts if name(h).casefold() == target],
+                    [h for h in hosts if target in (h["address"].casefold(), endpoint(h).casefold())]):
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            raise ValueError("Ambiguous host. Use the ID from 'termy list'.")
+    raise ValueError("Unknown host. Run 'termy list'.")
+
+
+def changed(args, original):
+    host = original.copy() if original else dict(id=str(uuid.uuid4()).upper(), user="root", port=22,
+                                                  label="", icon="debian", tags=[], key="")
+    if args.address is not None:
+        user, _, host["address"] = args.address.strip().rpartition("@")
+        if user:
+            host["user"] = user
+    for key in ("user", "port", "label", "icon"):
+        value = getattr(args, key)
+        if value is not None:
+            host[key] = value.strip() if isinstance(value, str) else value
+    if args.tags is not None:
+        tags = {}
+        for tag in args.tags.split(","):
+            if tag.strip():
+                tags.setdefault(tag.strip().lower(), tag.strip())
+        host["tags"] = list(tags.values())
+    if args.clear_auth or args.password or args.key is not None:
+        host.pop("secret", None)
+        host["key"] = str(Path(args.key).expanduser().absolute()) if args.key is not None else ""
+    if host.get("secret") and endpoint(original) != endpoint(host):
+        raise ValueError("Use --password or --clear-auth when changing a saved password’s destination.")
+    validate(host)
+    return host
+
+
+def secret_tool(operation, host, password=None):
+    tool = shutil.which("secret-tool")
+    if not tool:
+        raise ValueError("Install libsecret-tools and unlock a Secret Service keyring for saved passwords.")
+    args = [tool, operation]
+    if operation == "store":
+        args += ["--label", "Termy — " + endpoint(host)]
+    args += ["service", "app.termy.ssh", "account", host["secret"], "endpoint", endpoint(host)]
+    result = subprocess.run(args, input=password, capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError(f"Keyring {operation} failed. Check your Secret Service session.")
+    return result.stdout
+
+
+def write_linux(original, host, password, delete):
+    DIRECTORY.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(str(FILE) + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        hosts = load()
+        previous = next((h for h in hosts if h["id"] == host["id"]), None)
+        if previous != original:
+            raise ValueError("This host changed. Retry with its current details.")
+        if delete:
+            hosts.remove(previous)
+        elif previous:
+            hosts[hosts.index(previous)] = host
+        else:
+            hosts.append(host)
+        if password:
+            host["secret"] = str(uuid.uuid4()).upper()
+            secret_tool("store", host, password)
+        temp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=DIRECTORY, delete=False, mode="w", encoding="utf-8") as stream:
+                temp = Path(stream.name)
+                json.dump(hosts, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            temp.replace(FILE)
+        except BaseException:
+            if temp:
+                temp.unlink(missing_ok=True)
+            if password:
+                secret_tool("clear", host)
+            raise
+        if previous and previous.get("secret") and (delete or previous["secret"] != host.get("secret")):
+            try:
+                secret_tool("clear", previous)
+            except (OSError, ValueError) as error:
+                raise ValueError(f"Host changes saved, old password removal failed. {error}") from error
+
+
+def askpass(prompt):
+    if prompt.startswith(("The authenticity of host ", "Please type ")):
+        with open("/dev/tty", "w") as out, open("/dev/tty") as inp:
+            print(prompt, end="", file=out, flush=True)
+            print(inp.readline().strip())
+    elif prompt.endswith("'s password: "):
+        host = resolve(load(), os.environ["TERMY_HOST_ID"])
+        if host.get("secret") != os.environ["TERMY_SECRET_ID"]:
+            raise ValueError("Credentials changed. Reconnect.")
+        print(secret_tool("lookup", host), end="")
+    else:
+        raise ValueError("Unexpected authentication prompt.")
+
+
+def ssh_args(host):
+    args = ["/usr/bin/ssh", "-F", "none", "-tt", "-p", str(host["port"]), "-l", host["user"],
+            "-o", "StrictHostKeyChecking=ask"]
+    if MAC:
+        args += ["-o", "UseKeychain=no"]
+    if host["key"]:
+        args += ["-i", host["key"], "-o", "IdentitiesOnly=yes", "-o", "PreferredAuthentications=publickey"]
+    elif host.get("secret"):
+        args += ["-o", "PreferredAuthentications=password", "-o", "NumberOfPasswordPrompts=1"]
+    return args + ["--", host["address"]]
+
+
+def connect(host):
+    validate(host)
+    if host.get("secret"):
+        if MAC:
+            os.execv(APP, [str(APP), "--ssh", host["id"]])
+        os.environ.update(SSH_ASKPASS_REQUIRE="force", SSH_ASKPASS=str(SCRIPT),
+                          TERMY_SECRET_ID=host["secret"], TERMY_HOST_ID=host["id"])
+    args = ssh_args(host)
+    os.execv(args[0], args)
+
+
+def confirm(args, message):
+    if not args.yes and (not sys.stdin.isatty() or input(safe(message) + " [y/N] ").lower() != "y"):
+        raise ValueError("Cancelled. Use --yes to confirm.")
+
+
+def update(args, hosts):
+    original = None if args.command == "add" else resolve(hosts, args.host)
+    delete = args.command == "delete"
+    host = original if delete else changed(args, original)
+    if args.dry_run:
+        preview = public(host)
+        if not delete and args.password:
+            preview["auth"] = "password"
+        return emit(dict(action=args.command, dry_run=True, **preview))
+    password = ""
+    if delete:
+        confirm(args, f"Delete {name(host)} and its saved credentials?")
+    elif args.password:
+        if not sys.stdin.isatty():
+            raise ValueError("Use --password in an interactive terminal.")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            password = getpass.getpass("SSH password: ")
+        if not password or any(unicodedata.category(c) in ("Cc", "Cf") for c in password):
+            raise ValueError("Enter a nonempty password without control characters.")
+    if MAC:
+        change = dict(original=original, host=host, password=password, delete=delete)
+        result = subprocess.run([APP, "--write-host"], input=json.dumps(change), capture_output=True, text=True)
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or "Could not save host.")
+    else:
+        write_linux(original, host, password, delete)
+    if delete:
+        return emit({"deleted": host["id"]})
+    saved = resolve(load(), host["id"])
+    if args.connect:
+        connect(saved)
+    emit(public(saved))
+
+
+def tmux(*args, optional=False):
+    if not shutil.which("tmux"):
+        raise ValueError("Install tmux for session tabs, or use 'termy connect HOST'.")
+    result = subprocess.run(["tmux", "-L", "termy", "-f", "/dev/null", *args], capture_output=True, text=True)
+    if result.returncode and not optional:
+        raise ValueError(result.stderr.strip() or "tmux command failed.")
+    return result.stdout.strip()
+
+
+def sessions(args):
+    action = args.command
+    exists = "termy" in tmux("list-sessions", "-F", "#{session_name}", optional=True).splitlines()
+    tab = getattr(args, "tab", None)
+    if action == "sessions":
+        if not exists:
+            return emit([])
+        lines = tmux("list-windows", "-t", "termy", "-F", "#{window_index} #{pane_dead} #{window_name}")
+        tabs = []
+        for line in lines.splitlines():
+            index, dead, title = line.split(" ", 2)
+            tabs.append(dict(tab=int(index), name=title, status="ended" if dead == "1" else "running"))
+        return emit(tabs if JSON else ["{tab}  {status:8}  {name}".format(**tab) for tab in tabs])
+    if action in ("attach", "open") and not getattr(args, "detach", False) and not sys.stdin.isatty():
+        raise ValueError("Attaching requires a terminal. Use open --detach to start in the background.")
+    if action == "open":
+        hosts = load()
+        selected = [resolve(hosts, ref) for ref in args.hosts]
+        for host in selected:
+            validate(host)
+        for host in selected:
+            command = ["new-window", "-t", "termy:"] if exists else ["new-session", "-s", "termy"]
+            title = re.sub(r"[^\w .@:-]", "_", name(host))[:64]
+            tab = tmux(*command, "-d", "-P", "-F", "#{window_index}", "-n", title, "-e", f"TERMY_DATA_DIR={DIRECTORY}",
+                       str(SCRIPT), "connect", host["id"], ";", "set-option", "-wg", "remain-on-exit", "on")
+            exists = True
+        if args.detach:
+            return emit({"opened": [name(h) for h in selected]})
+    if not exists:
+        raise ValueError("No CLI tabs. Start one with 'termy open HOST'.")
+    if action == "quit":
+        confirm(args, "Disconnect all CLI tabs?")
+        tmux("kill-session", "-t", "termy")
+        return emit({"closed": "all"})
+    if tab is not None:
+        target = f"termy:{tab}"
+        if action in ("close", "reconnect"):
+            tmux("kill-window" if action == "close" else "respawn-window", "-t", target)
+            return emit({"action": action, "tab": tab})
+        tmux("select-window", "-t", target)
+    os.execvp("tmux", ["tmux", "-L", "termy", "attach-session", "-t", "termy"])
+
+
+def main():
+    if not MAC and os.getenv("TERMY_HOST_ID") and os.getenv("TERMY_SECRET_ID") and len(sys.argv) == 2:
+        return askpass(sys.argv[1])
+    args = arguments()
+    action = args.command
+    if JSON and (action in ("attach", "connect") or getattr(args, "connect", False)
+                 or (action == "open" and not args.detach)):
+        raise ValueError("Interactive connections require text mode. Use open --detach for JSON.")
+    if action in ("open", "sessions", "attach", "close", "quit", "reconnect"):
+        return sessions(args)
+    hosts = load()
+    if action == "doctor":
+        return emit(dict(version=VERSION, file=str(FILE), hosts=len(hosts), ssh=Path("/usr/bin/ssh").is_file(),
+                         tmux=bool(shutil.which("tmux")), keyring="Secure Enclave" if MAC and APP.is_file()
+                         else "Secret Service" if not MAC and shutil.which("secret-tool") else "unavailable"))
+    if action == "tags":
+        return emit(sorted({tag for h in hosts for tag in h["tags"]}, key=str.casefold))
+    if action == "list":
+        words = " ".join(args.query).casefold().split()
+        rows = []
+        for host in hosts:
+            if args.tag and args.tag.casefold() not in [t.casefold() for t in host["tags"]]:
+                continue
+            text = " ".join([name(host), endpoint(host), *host["tags"]]).casefold()
+            if all(word in text for word in words):
+                rows.append(public(host))
+        if JSON:
+            return emit(rows)
+        if args.grid:
+            columns = max(1, shutil.get_terminal_size().columns // 30)
+            cells = [f"{name(h)} ({h['icon']})" for h in rows]
+            return emit(["".join(f"{cell:30.29}" for cell in cells[i:i+columns]).rstrip()
+                         for i in range(0, len(rows), columns)])
+        return emit([f"{h['id'][:8]}  {name(h):18}  {endpoint(h):28}  {h['auth']:9}  {', '.join(h['tags'])}"
+                     for h in rows])
+    if action in ("add", "edit", "delete"):
+        return update(args, hosts)
+    host = resolve(hosts, args.host)
+    if action == "show":
+        return emit(public(host))
+    if action == "args":
+        return emit(ssh_args(host))
+    connect(host)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, EOFError, KeyboardInterrupt, getpass.GetPassWarning) as error:
+        message = str(error) or "Cancelled."
+        print(json.dumps({"error": message}) if JSON else "termy: " + safe(message), file=sys.stderr)
+        sys.exit(1)

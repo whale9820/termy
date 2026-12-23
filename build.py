@@ -1,0 +1,49 @@
+import os
+import plistlib
+import runpy
+import shutil
+import subprocess
+from pathlib import Path
+
+os.chdir(Path(__file__).resolve().parent)
+version = runpy.run_path("termy")["VERSION"]
+run = subprocess.check_call
+Path(".build").mkdir(exist_ok=True)
+checks = [f"Sources/Termy/{name}.swift" for name in ("Host", "Views", "HostFields", "Inspector", "AgentHarness", "Chat", "EffortCatalog", "Subscription", "ACP", "ChatSettingsView")]
+run(["swiftc", *checks, "Tests/main.swift", "-o", ".build/check"])
+shutil.copy("Assets/ModelEfforts.json", ".build")
+run([".build/check"])
+run(["swift", "build", "-c", "release", "-Xswiftc", "-Osize"])
+sources = [path for path in Path("Sources/Termy").glob("*.swift") if path.name != "main.swift"]
+run(["swiftc", "-swift-version", "5", "-parse-as-library", "-module-name", "AppCheck", "-I", ".build/release/Modules", *sources,
+     "Tests/app.swift", *Path(".build/release/SwiftTerm.build").glob("*.o"), "-o", ".build/app-check"])
+run([".build/app-check"])
+app = Path(".build/Termy.app")
+contents = app / "Contents"
+if app.exists():
+    shutil.rmtree(app)
+binary = contents / "MacOS/Termy"
+binary.parent.mkdir(parents=True)
+shutil.copy(".build/release/Termy", binary)
+run(["strip", "-x", binary])
+resources = contents / "Resources"
+shutil.copytree("Assets", resources)
+shutil.copy(".build/checkouts/SwiftTerm/LICENSE", resources / "SwiftTerm-LICENSE.txt")
+info = dict(CFBundleName="Termy", CFBundleExecutable="Termy", CFBundleIconFile="Termy",
+            CFBundleIdentifier="app.termy.ssh", CFBundlePackageType="APPL",
+            CFBundleShortVersionString=version, CFBundleVersion=version,
+            NSHighResolutionCapable=True, LSMinimumSystemVersion="14.0")
+(contents / "Info.plist").write_bytes(plistlib.dumps(info))
+run(["codesign", "--force", "--sign", "-", app])
+run(["codesign", "--verify", "--strict", app])
+destination = Path("Termy.app")
+backups = Path(".build/previous")
+backups.mkdir(exist_ok=True)
+for backup in backups.glob("*.app"):
+    process = subprocess.run(["/usr/sbin/lsof", "-t", backup / "Contents/MacOS/Termy"], stdout=subprocess.DEVNULL)
+    if process.returncode == 1:
+        shutil.rmtree(backup)
+if destination.exists():
+    destination.rename(backups / f"{destination.stat().st_ino}.app")
+app.rename(destination)
+print(destination.resolve())

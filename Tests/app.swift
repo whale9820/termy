@@ -1,0 +1,109 @@
+import AppKit
+import SwiftTerm
+
+@main
+struct AppCheck {
+    @MainActor
+    static func wait(_ message: String, until done: () -> Bool) {
+        let limit = Date().addingTimeInterval(20)
+        while !done() && Date() < limit { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        precondition(done(), message)
+    }
+
+    @MainActor
+    static func hosts() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "termy-check-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var store = try Store(file: folder.appending(path: "hosts.json"))
+        for i in 0..<6 { try store.update(Host(address: "host\(i).example.org", label: "host\(i)", tags: ["tag\(i)"])) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
+        let workspace = Workspace(store)
+        window.contentView = workspace
+        workspace.layoutSubtreeIfNeeded()
+        let grid = workspace.grid
+        let ids = workspace.hosts.map(\.id)
+        func mouse(_ type: NSEvent.EventType, _ point: NSPoint, _ flags: NSEvent.ModifierFlags = []) {
+            let event = NSEvent.mouseEvent(with: type, location: grid.convert(point, to: nil), modifierFlags: flags, timestamp: 0,
+                                           windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            switch type {
+            case .leftMouseDown: grid.mouseDown(with: event)
+            case .leftMouseDragged: grid.mouseDragged(with: event)
+            default: grid.mouseUp(with: event)
+            }
+        }
+        func click(_ id: UUID, _ flags: NSEvent.ModifierFlags = []) {
+            let frame = grid.cards[id]!.frame, point = NSPoint(x: frame.midX, y: frame.midY)
+            precondition(grid.hitTest(grid.convert(point, to: grid.superview)) === grid, "the grid receives card clicks")
+            mouse(.leftMouseDown, point, flags)
+            mouse(.leftMouseUp, point, flags)
+        }
+        func press(_ key: String) {
+            grid.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0)!)
+        }
+        precondition(grid.marked == [ids[0]] && workspace.inspector?.tags.suggestions.count == 6, "the first host is selected and existing tags are offered")
+        click(ids[2])
+        precondition(workspace.selected == ids[2] && grid.marked == [ids[2]] && window.firstResponder === grid, "a click selects and focuses")
+        click(ids[3], .command)
+        precondition(grid.marked == [ids[2], ids[3]], "a command click extends the selection")
+        press("\u{1b}")
+        precondition(grid.marked == [ids[2]] && workspace.inspector != nil, "Escape returns to one selection")
+        press("\u{1b}")
+        precondition(workspace.inspector == nil && grid.marked.isEmpty, "Escape closes the editor")
+        let first = grid.cards[ids[0]]!.frame, second = grid.cards[ids[1]]!.frame
+        mouse(.leftMouseDown, NSPoint(x: 2, y: first.minY - 5))
+        mouse(.leftMouseDragged, NSPoint(x: second.midX, y: max(first.midY, second.midY)))
+        mouse(.leftMouseUp, NSPoint(x: second.midX, y: max(first.midY, second.midY)))
+        precondition(grid.marked == [ids[0], ids[1]], "a drag selects the cards it touches")
+        precondition(workspace.markedHosts.map(\.id) == [ids[0], ids[1]], "the selection maps to hosts")
+        var removals = 0
+        let remove = grid.remove
+        grid.remove = { removals += 1 }
+        press("\u{7f}")
+        precondition(removals == 1, "Backspace asks to delete")
+        grid.remove = remove
+        workspace.delete(workspace.markedHosts)
+        let saved = try Store(file: folder.appending(path: "hosts.json")).hosts
+        precondition(saved.map(\.id) == Array(ids[2...]), "only the selection is deleted")
+        grid.selectAll(nil)
+        precondition(grid.marked == Set(ids[2...]), "select all marks every card")
+        workspace.newHost()
+        workspace.inspector!.address.stringValue = "draft.example.org"
+        workspace.delete([workspace.hosts[0]])
+        precondition(workspace.inspector?.address.stringValue == "draft.example.org", "deleting another host keeps unsaved edits")
+    }
+
+    @MainActor
+    static func main() throws {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        try hosts()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "termy-check-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let shell = folder.appending(path: "shell")
+        let script = """
+        #!/bin/sh
+        if [ -e "$0.ran" ]; then echo second-start; exec sleep 60; fi
+        touch "$0.ran"
+        i=1; while [ $i -le 3000 ]; do echo "line $i"; i=$((i+1)); done
+        printf 'below\\033[5A\\033[2;6r\\033[?1049h\\033[?1003h\\033[?1006h\\033[?1004h\\033[?2004h\\033[?1h\\033[>1ufull-screen\\033]0;cut'
+        """
+        try Data(script.utf8).write(to: shell)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shell.path)
+        setenv("SHELL", shell.path, 1)
+        let session = Session(destination: .local, frame: NSRect(x: 0, y: 0, width: 800, height: 400))
+        defer { session.finish(); session.terminal.terminate() }
+        func rows() -> [String] { session.terminal.terminalContentSnapshot(region: .all, buffer: .normal)!.rows.map(\.text) }
+        session.start()
+        wait("the first session ends") { session.ended }
+        precondition(rows().contains("line 1"), "long output keeps its first line")
+        session.reconnect()
+        wait("the second session prints") { rows().contains("second-start") }
+        let text = rows().filter { !$0.isEmpty }
+        let expected = (1...3000).map { "line \($0)" } + ["below", "Connection closed. Press ⌘R to reconnect.", "second-start"]
+        precondition(text == expected, "a reconnect continues below the old output: \(text.suffix(5))")
+        let state = session.terminal.terminalContentSnapshot(region: .viewport)!.inputState
+        precondition(!state.isAlternateBuffer && state.mouseMode == .off && !state.focusReportingEnabled && !state.bracketedPasteMode
+            && !state.applicationCursor && state.keyboardEnhancementFlags.isEmpty, "a reconnect starts with default input modes")
+    }
+}
