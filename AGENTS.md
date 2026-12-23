@@ -36,6 +36,7 @@ Termy is a small native macOS SSH manager. Keep it fast to open and economical w
 
 ## Versioning and CLI
 
+- Termy 1.25.0 makes Settings taller and adds a link to codeify.cc on its Codeify page.
 - Termy 1.24.0 adds updates from GitHub releases.
 - Termy 1.23.0 keeps 20,000 lines of scrollback and output across reconnects, and adds multi-selection and keyboard control on the Hosts page, tag suggestions and CLI shorthands.
 - Termy 1.14.0 lets the agent keep working in tabs that aren't on screen and drops the Groq preset.

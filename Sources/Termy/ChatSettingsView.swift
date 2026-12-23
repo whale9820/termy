@@ -40,6 +40,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
     private var subscription: Subscription?
     private let chatPage = Surface()
     private let rule = Surface(.line)
+    private let codeify = Surface()
     private let generalPage = Surface()
     private let zoomValue = settingLabel("", 13, .semibold)
     private let share = NSSwitch()
@@ -92,7 +93,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
     init(chat: Bool) {
         super.init(.canvas)
         let presets = ChatSettings.presets
-        let height = max(399, CGFloat(168 + presets.count * 33))
+        let height = max(499, CGFloat(268 + presets.count * 33))
         frame.size = NSSize(width: 578, height: height)
         put(sidebar, 0, 0, 162, height)
         put(Surface(.line), 162, 0, 1, height)
@@ -128,8 +129,8 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         }
 
         put(title, 184, 15, 372, 26)
-        put(chatPage, 184, 52, 372, 255)
-        put(generalPage, 184, 52, 372, 316)
+        put(chatPage, 184, 52, 372, height - 110)
+        put(generalPage, 184, 52, 372, height - 110)
         chatPage.put(apiPage, 0, 0, 372, 170)
         apiPage.put(settingLabel("Base URL", 13, .medium), 0, 4, 200, 19)
         apiPage.box(url, 0, 27, 372, "link")
@@ -159,6 +160,12 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         status.cell?.wraps = true
         status.maximumNumberOfLines = 4
         chatPage.put(status, 179, 182, 193, 64)
+        chatPage.put(codeify, 0, 262, 372, 92)
+        codeify.put(Surface(.line), 0, 0, 372, 1)
+        codeify.put(settingLabel("Codeify provides frontier AI at a fraction of the price", 13, .medium), 0, 20, 372, 20)
+        let visit = codeify.put(Button("Visit Codeify", icon: "arrow.up.right", bg: .field, radius: 6) {
+            NSWorkspace.shared.open(URL(string: "https://codeify.cc")!)
+        }, 0, 52, 132, 30)
 
         generalPage.put(settingLabel("Zoom", 13, .medium), 0, 18, 220, 20)
         generalPage.put(smaller, 268, 14, 27, 27)
@@ -198,7 +205,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         let save = put(Button("Save", bg: .blueAccent, radius: 6) { [weak self] in self?.save() }, 480, height - 44, 76, 30)
         cancel.keyEquivalent = "\u{1b}"
         save.keyEquivalent = "\r"
-        for button in [cancel, save, remove, test] { button.caption?.font = .systemFont(ofSize: 13, weight: .medium) }
+        for button in [cancel, save, remove, test, visit] { button.caption?.font = .systemFont(ofSize: 13, weight: .medium) }
         url.delegate = self
         key.delegate = self
         url.setAccessibilityLabel("Base URL")
@@ -292,6 +299,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         let index = presets.firstIndex { $0.url == current.baseURL } ?? presets.count - 1
         if index == presets.count - 1 { customURL = url.stringValue }
         title.stringValue = presets[index].name + (subscription == nil ? "" : " subscription")
+        codeify.isHidden = presets[index].name != "Codeify"
         let action = subscription == nil ? "Test connection" : "Check sign-in"
         test.caption?.stringValue = action
         test.needsLayout = true
