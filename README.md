@@ -2,7 +2,8 @@
 
 # Termy
 
-The Termius look, without a whole ass browser. A native macOS SSH manager that idles at **22 MB of RAM**.
+The Termius look, without a whole ass browser.
+A native macOS SSH manager that idles at **22 MB of RAM**.
 
 | | Termy | Termius |
 | --- | --- | --- |
