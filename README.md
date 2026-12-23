@@ -2,7 +2,6 @@
 
 # Termy
 
-The Termius look, without a whole ass browser.
 A native macOS SSH manager that idles at **22 MB of RAM**.
 
 | | Termy | Termius |
@@ -17,6 +16,7 @@ About 95 times smaller on disk and the download is 2 MB.
 
 ## What I put in this
 
+- A look modeled after Termius
 - Host cards, tags, search and tabs, all on the keyboard
 - Passwords encrypted by Secure Enclave
 - Local and serial terminals
