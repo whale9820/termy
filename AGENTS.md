@@ -36,6 +36,7 @@ Termy is a small native macOS SSH manager. Keep it fast to open and economical w
 
 ## Versioning and CLI
 
+- Termy 1.26.0 adds `termy exec` for scripts and agents, and stops with a clear message when a saved credential can't be decrypted.
 - Termy 1.25.0 makes Settings taller and adds a link to codeify.cc on its Codeify page.
 - Termy 1.24.0 adds updates from GitHub releases.
 - Termy 1.23.0 keeps 20,000 lines of scrollback and output across reconnects, and adds multi-selection and keyboard control on the Hosts page, tag suggestions and CLI shorthands.
@@ -53,4 +54,5 @@ Termy is a small native macOS SSH manager. Keep it fast to open and economical w
 - Run `python3 Tests/cli.py` after building. It uses a temporary host directory. On Linux the executable and tests work without the app. See [CLI.md](CLI.md) for installation, commands and dependencies. On this Mac `make install-local` links the source executable into `~/.local/bin`.
 - Preserve the JSON array of hosts, UUIDs, labels, addresses, ports, users, tags, icon names, key paths and optional password references. Both clients default to the same home-relative path on every OS. They honor `TERMY_DATA_DIR` for a custom directory. Keep the file lock at `hosts.json.lock` and refuse stale edits to the same host. The UI reloads when activated. Preserve unsaved work and live sessions.
 - On macOS the CLI uses the headless entry points of `/Applications/Termy.app` for writes and saved-password sessions, using the same Swift encrypted file store. On Linux the standalone CLI uses Secret Service via `secret-tool`. Retain endpoint binding and protected password prompts on both platforms. No credential transfer or automatic cross-machine syncing is provided.
+- `termy exec HOST -- COMMAND` runs one command without a PTY or prompts, for scripts and agents. Keep stdout clean, pass the remote exit status through, use 255 for Termy and SSH failures, and never accept an unknown host key there. Saved credentials are checked before contacting the server.
 - `termy connect` opens an SSH process in the current terminal. `termy open` runs CLI tabs in a separate tmux server named `termy`. Keep CLI tabs independent of Mac window sessions. Use `TMUX_TMPDIR` in isolated tests to avoid touching existing tabs.

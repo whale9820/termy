@@ -761,8 +761,9 @@ final class AgentHarness: @unchecked Sendable {
                 path = report
             } else {
                 guard let url = URLComponents(string: report), url.scheme == "file",
-                      url.query == nil, url.fragment == nil, url.path.hasPrefix("/") else { return nil }
-                path = url.path
+                      url.query == nil, url.fragment == nil,
+                      let decoded = url.percentEncodedPath.removingPercentEncoding, decoded.hasPrefix("/") else { return nil }
+                path = decoded
             }
             return path.rangeOfCharacter(from: .controlCharacters) == nil ? path : nil
         }

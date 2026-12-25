@@ -109,10 +109,15 @@ func command(_ args: [String]) throws {
             throw Issue("The host changed. Retry with its current details.")
         }
         try store.update(change.host, password: change.password, delete: change.delete)
-    } else if args.count == 2, args[0] == "--ssh", let host = store.hosts.first(where: { $0.id == UUID(uuidString: args[1]) }) {
+    } else if (2...3).contains(args.count), args[0] == "--ssh", let host = store.hosts.first(where: { $0.id == UUID(uuidString: args[1]) }) {
         try host.validate()
+        if let secret = host.secret {
+            do { _ = try PasswordStore.local.read(secret, endpoint: host.endpoint) }
+            catch { throw Issue("\(error.localizedDescription) To replace it, run in a terminal: termy edit \(host.id.uuidString) --password") }
+        }
+        let arguments = args.count == 3 ? host.arguments(running: args[2]) : host.arguments
         for (key, value) in host.askpassEnvironment { setenv(key, value, 1) }
-        var argv = (["/usr/bin/ssh"] + host.arguments).map { strdup($0) } + [nil]
+        var argv = (["/usr/bin/ssh"] + arguments).map { strdup($0) } + [nil]
         var pid: pid_t = 0
         let result = posix_spawn(&pid, "/usr/bin/ssh", nil, nil, &argv, environ)
         guard result == 0 else { throw Issue(String(cString: strerror(result))) }
@@ -129,12 +134,12 @@ func command(_ args: [String]) throws {
 umask(0o077)
 if let id = ProcessInfo.processInfo.environment["TERMY_SECRET_ID"], CommandLine.arguments.count == 2 {
     do { try askpass(id, prompt: CommandLine.arguments[1]) }
-    catch { fputs(error.localizedDescription, stderr); exit(1) }
+    catch { fputs(error.localizedDescription + "\n", stderr); exit(1) }
 } else if CommandLine.arguments.dropFirst() == ["--version"] {
     print("Termy " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development"))
 } else if ["--write-host", "--ssh"].contains(CommandLine.arguments.dropFirst().first ?? "") {
     do { try command(Array(CommandLine.arguments.dropFirst())) }
-    catch { fputs(error.localizedDescription + "\n", stderr); exit(1) }
+    catch { fputs("termy: " + error.localizedDescription + "\n", stderr); exit(CommandLine.arguments.count == 4 ? 255 : 1) }
 } else {
     let app = NSApplication.shared
     let delegate = App()

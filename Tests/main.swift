@@ -65,6 +65,9 @@ func sshArguments() throws {
     assert(host.arguments.contains("UseKeychain=no"))
     assert(Host(address: "example.org").arguments.contains("UseKeychain=no"))
     assert(host.arguments.contains("PreferredAuthentications=password"))
+    let running = host.arguments(running: "uptime -p")
+    assert(running.last == "uptime -p" && running.contains("-T") && !running.contains("-tt"))
+    assert(running.firstIndex(of: "StrictHostKeyChecking=yes")! < running.firstIndex(of: "StrictHostKeyChecking=ask")!)
     assert(!host.arguments.contains(host.secret!.uuidString))
     host.key = "/tmp/key with spaces"
     assert(host.arguments.contains(host.key))

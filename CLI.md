@@ -38,6 +38,19 @@ A host can be identified by label, address, full ID or unique ID prefix of at le
 
 Add, edit and delete take `--dry-run`. Append `--connect` to add or edit to save and immediately connect. Delete and quit prompt for confirmation unless given `--yes`.
 
+## Run commands from scripts and agents
+
+```sh
+termy --json list web
+termy exec web -- uptime
+termy exec web -- 'systemctl status nginx | head -20'
+termy exec web -- 'bash -s' < deploy.sh
+```
+
+`exec` runs one command on a saved host with no terminal and no prompts. Stdin, stdout and stderr pass straight through and the exit status is the remote command's. Status 255 means Termy or SSH failed, with the reason on stderr. The command runs in the remote shell, so quote it as one argument to keep pipes and quoting intact.
+
+It uses the host's saved password or key. It connects only to hosts whose key is already trusted, so run `termy connect HOST` once in a terminal and check the fingerprint first. Encrypted private keys must be loaded in the SSH agent. If a saved password cannot be decrypted, Termy stops before contacting the server. Replace it from a terminal with `termy edit HOST --password`. A sandbox that blocks the Secure Enclave also blocks saved passwords.
+
 ## Connect and manage tabs
 
 ```sh

@@ -93,6 +93,10 @@ struct Host: Codable, Equatable, Identifiable {
         }
         return args + ["--", address]
     }
+
+    func arguments(running command: String) -> [String] {
+        ["-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15"] + arguments.map { $0 == "-tt" ? "-T" : $0 } + [command]
+    }
 }
 
 struct PasswordStore {
@@ -157,11 +161,18 @@ struct PasswordStore {
             throw Issue("No encrypted credential on this Mac. Re-enter it and save again.")
         }
         let record = try JSONDecoder().decode(Record.self, from: bytes)
-        let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: record.wrappedKey,
-                                                                 authenticationContext: context)
-        var recipient = try HPKE.Recipient(privateKey: key, ciphersuite: .P256_SHA256_AES_GCM_256,
-                                           info: binding(id, endpoint), encapsulatedKey: record.encapsulatedKey)
-        return try recipient.open(record.ciphertext)
+        guard SecureEnclave.isAvailable else {
+            throw Issue("Cannot reach the Secure Enclave to decrypt the saved credential. If this runs in a sandbox, run it outside.")
+        }
+        do {
+            let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: record.wrappedKey,
+                                                                     authenticationContext: context)
+            var recipient = try HPKE.Recipient(privateKey: key, ciphersuite: .P256_SHA256_AES_GCM_256,
+                                               info: binding(id, endpoint), encapsulatedKey: record.encapsulatedKey)
+            return try recipient.open(record.ciphertext)
+        } catch let error as NSError where error.domain == "CryptoTokenKit" && error.code == -10 {
+            throw Issue("macOS invalidated the key protecting this saved credential, so it cannot be recovered. Re-enter it and save again.")
+        }
     }
 }
 

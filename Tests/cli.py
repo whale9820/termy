@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
 
@@ -38,6 +39,24 @@ with tempfile.TemporaryDirectory() as directory:
         before = file.read_bytes()
         assert "error" in run(*args, success=False)
         assert file.read_bytes() == before
+    def execute(*args):
+        return subprocess.run([cli, *args], env=env, text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+
+    for args, text in [(["alpha"], "Enter a command"), (["alpha", "--"], "Enter a command"), (["missing", "--", "ls"], "Unknown host")]:
+        result = execute("exec", *args)
+        assert result.returncode == 255 and text in result.stderr and not result.stdout, (args, result)
+    assert "without --json" in execute("--json", "exec", "alpha", "--", "ls").stderr
+    run("add", "nobody@127.0.0.1", "--name", "closed", "-p", "1")
+    result = execute("exec", "closed", "--", "tool", "--json", "--", "x")
+    assert result.returncode == 255 and "Connection refused" in result.stderr, result
+    hosts = json.loads(file.read_text())
+    hosts[-1]["secret"] = "00000000-0000-4000-8000-000000000000"
+    file.write_text(json.dumps(hosts))
+    result = execute("exec", "closed", "--", "ls")
+    assert result.returncode == 255 and result.stderr.startswith("termy: ") and "refused" not in result.stderr, result
+    run("delete", "closed", "--yes")
+    cli_args = runpy.run_path(str(cli))["ssh_args"](dict(host, key=""), "tool --json -- x")
+    assert cli_args[-1] == "tool --json -- x" and "BatchMode=yes" in cli_args and "-T" in cli_args and "-tt" not in cli_args
     run("add", "localhost", "--name", "alpha")
     assert "error" in run("show", "alpha", success=False)
     run("delete", host["id"], "--yes")
