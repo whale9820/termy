@@ -1,7 +1,10 @@
 import AppKit
 
 final class ChatPanel: Surface, NSTextViewDelegate {
-    private struct ToolExecution {
+    struct ToolExecution {
+        var expanded = UserDefaults.standard.bool(forKey: "chatActionsExpanded") {
+            didSet { UserDefaults.standard.set(expanded, forKey: "chatActionsExpanded") }
+        }
         let call: AgentToolCall
         var ran = false
         var declined = false
@@ -1029,9 +1032,34 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                         exec.ran ? (turn.separate ? call.runningTitle : "Sent to terminal") : call.title
                     let iconName = exec.failed ? "exclamationmark.triangle" : exec.output != nil ? "checkmark.circle" : call.icon
                     let iconColor: NSColor = exec.failed ? .systemOrange : exec.output != nil ? .systemGreen : .secondary
-                    card.put(symbol(iconName, 12, iconColor), 11, 6, 17, 22)
-                    card.put(label(state, 12, .medium, .secondary), 34, 9, w - 109, 17)
+                    let approving = available && !exec.ran && !exec.declined
+                    if approving {
+                        card.put(symbol(iconName, 12, iconColor), 11, 6, 17, 22)
+                        card.put(label(state, 12, .medium, .secondary), 34, 9, w - 109, 17)
+                    } else {
+                        let summary = "\(state) · \(call.summary)"
+                        let header = Button(summary, icon: exec.expanded ? "chevron.down" : "chevron.right",
+                                            color: .secondary, inset: 8) { [weak self, weak turn] in
+                            guard let self, let turn else { return }
+                            let origin = transcript.visibleRect.origin
+                            turn.steps[number].executions[execIndex].expanded.toggle()
+                            renderTranscript(bottom: false)
+                            transcript.scroll(origin)
+                        }
+                        header.caption?.font = .systemFont(ofSize: 12, weight: .medium)
+                        header.caption?.maximumNumberOfLines = 1
+                        header.glyph?.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
+                        header.glyph?.contentTintColor = iconColor
+                        header.toolTip = summary
+                        header.setAccessibilityExpanded(exec.expanded)
+                        card.put(header, 0, 0, w - 62, 34)
+                    }
                     card.put(copyButton(call.copyText), w - 60, 4, 28, 26)
+                    if !approving && !exec.expanded {
+                        card.frame.size.height = 34
+                        y += 40
+                        continue
+                    }
                     var offset: CGFloat = 35
                     func code(_ text: String, color: NSColor) {
                         let field = label(text, 13, .regular, color)
@@ -1051,7 +1079,7 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                             card.put(label("\(lines.count - 3) more line\(lines.count == 4 ? "" : "s")", 12, .medium, .secondary), 12, offset - 4, w - 52, 17)
                             offset += 17
                         }
-                    } else if available && !exec.ran && !exec.declined {
+                    } else if approving {
                         let ask = !turn.separate ? "Run in the terminal on the left?" :
                             call.name == "fetch_url" ? "Fetch this URL?" :
                             "Allow on \(session?.destination.name ?? "this machine")?"

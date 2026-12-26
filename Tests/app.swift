@@ -76,6 +76,17 @@ struct AppCheck {
     @MainActor
     static func main() throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: "chatActionsExpanded")
+        let call = AgentToolCall.normalize(id: "1", name: "run_command", arguments: ["command": "pwd\nls"])
+        var firstAction = ChatPanel.ToolExecution(call: call)
+        assert(!firstAction.expanded && call.summary == "pwd …")
+        firstAction.expanded.toggle()
+        var nextAction = ChatPanel.ToolExecution(call: call)
+        assert(nextAction.expanded)
+        nextAction.expanded.toggle()
+        assert(firstAction.expanded && !ChatPanel.ToolExecution(call: call).expanded)
+        defaults.removeObject(forKey: "chatActionsExpanded")
         try hosts()
         let ssh = Session(destination: .ssh(Host(address: "example.org")), frame: .zero)
         let rejected = "Host key verification failed."
