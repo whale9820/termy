@@ -2,6 +2,9 @@ import AppKit
 
 final class ChatPanel: Surface, NSTextViewDelegate {
     struct ToolExecution {
+        var expanded = UserDefaults.standard.bool(forKey: "chatActionsExpanded") {
+            didSet { UserDefaults.standard.set(expanded, forKey: "chatActionsExpanded") }
+        }
         let call: AgentToolCall
         var ran = false
         var declined = false
@@ -29,14 +32,6 @@ final class ChatPanel: Surface, NSTextViewDelegate {
     }
 
     final class Turn {
-        var expanded = UserDefaults.standard.bool(forKey: "chatActionsExpanded") {
-            didSet { UserDefaults.standard.set(expanded, forKey: "chatActionsExpanded") }
-        }
-
-        var actions: [ToolExecution] {
-            steps.flatMap { $0.executions.filter { $0.call.name != "update_plan" && ($0.ran || $0.declined) } }
-        }
-
         let question: String
         let attachments: [ChatAttachment]
         let shared: Bool
@@ -123,7 +118,7 @@ final class ChatPanel: Surface, NSTextViewDelegate {
     private lazy var modeButton = Button(bg: .line, radius: 7, hint: "Command mode") { [weak self] in self?.modeMenu() }
     private let modeName = label("", 12, .medium)
     private let modeArrow = symbol("chevron.down", 9, .secondary)
-    private var turns: [Turn] = []
+    var turns: [Turn] = []
     private var cacheAnchor = 0
     private var cacheKey = UUID().uuidString
     private var seenScreen: [String]?
@@ -145,7 +140,7 @@ final class ChatPanel: Surface, NSTextViewDelegate {
     private let heading = label("AI Chat", 15, .bold)
     private let detail = label("", 12, .regular, .secondary)
     private let divider = Surface(.line)
-    private let transcript = Surface()
+    let transcript = Surface()
     private lazy var scroll = scrolling(transcript)
     private let composer = DropSurface(.panel, 12)
     private let attachmentBar = Surface()
@@ -1044,11 +1039,43 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                 card.frame.size.height = offset
                 y += offset + 10
             }
-            var showedActions = false
+            var actions: [ToolExecution] = []
+            var firstStep = 0, firstIndex = 0
+            func flushActions() {
+                guard let first = actions.first else { return }
+                let failed = actions.filter(\.failed).count
+                let declined = actions.filter(\.declined).count
+                var summary = actions.count == 1 ? "1 action" : "\(actions.count) actions"
+                if failed > 0 { summary += " · \(failed) failed" }
+                if declined > 0 { summary += " · \(declined) declined" }
+                if let recent = actions.last {
+                    summary += " · \(recent.call.title) · \(recent.call.transcriptSummary)"
+                }
+                let header = Button(summary, icon: first.expanded ? "chevron.down" : "chevron.right",
+                                    color: failed > 0 ? .systemOrange : .secondary, inset: 2) { [weak self, weak turn, firstStep, firstIndex] in
+                    guard let self, let turn else { return }
+                    let origin = transcript.visibleRect.origin
+                    turn.steps[firstStep].executions[firstIndex].expanded.toggle()
+                    renderTranscript(bottom: false)
+                    transcript.scroll(origin)
+                }
+                header.caption?.font = .systemFont(ofSize: 12, weight: .medium)
+                header.caption?.maximumNumberOfLines = 1
+                header.glyph?.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
+                header.toolTip = summary
+                header.setAccessibilityExpanded(first.expanded)
+                transcript.put(header, 13, y, w - 26, 28)
+                y += 34
+                if first.expanded {
+                    for action in actions { showAction(action) }
+                }
+                actions.removeAll()
+            }
             for (number, step) in turn.steps.enumerated() {
                 let latest = last && number == turn.steps.count - 1
                 let text = step.answer.proposal?.text ?? step.answer.content.trimmed
                 if !text.isEmpty {
+                    flushActions()
                     let response = ReplyText()
                     let height = response.show(text, width: w - 32)
                     transcript.put(response, 16, y, w - 32, height)
@@ -1061,41 +1088,16 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                     if call.name != "update_plan" {
                         if !exec.ran && !exec.declined {
                             if latest && execIndex == nextPending && session?.readyForChat == true && turn.activity.isEmpty {
+                                flushActions()
                                 showAction(exec, approval: (number, execIndex))
                             }
                             continue
                         }
-                        guard !showedActions else { continue }
-                        showedActions = true
-                        let actions = turn.actions
-                        let failed = actions.filter(\.failed).count
-                        let declined = actions.filter(\.declined).count
-                        var summary = actions.count == 1 ? "1 action" : "\(actions.count) actions"
-                        if failed > 0 { summary += " · \(failed) failed" }
-                        if declined > 0 { summary += " · \(declined) declined" }
-                        if let recent = actions.last {
-                            summary += " · \(recent.call.title) · \(recent.call.transcriptSummary)"
-                        }
-                        let header = Button(summary, icon: turn.expanded ? "chevron.down" : "chevron.right",
-                                            color: failed > 0 ? .systemOrange : .secondary, inset: 2) { [weak self, weak turn] in
-                            guard let self, let turn else { return }
-                            let origin = transcript.visibleRect.origin
-                            turn.expanded.toggle()
-                            renderTranscript(bottom: false)
-                            transcript.scroll(origin)
-                        }
-                        header.caption?.font = .systemFont(ofSize: 12, weight: .medium)
-                        header.caption?.maximumNumberOfLines = 1
-                        header.glyph?.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
-                        header.toolTip = summary
-                        header.setAccessibilityExpanded(turn.expanded)
-                        transcript.put(header, 13, y, w - 26, 28)
-                        y += 34
-                        if turn.expanded {
-                            for action in actions { showAction(action) }
-                        }
+                        if actions.isEmpty { (firstStep, firstIndex) = (number, execIndex) }
+                        actions.append(exec)
                         continue
                     }
+                    flushActions()
                     let card = transcript.put(Surface(NSColor(0x161928), 10), 13, y, w - 26, 1)
                     card.outline(.line)
                     let items = call.planItems
@@ -1117,8 +1119,10 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                     if reveal && latest && execIndex == step.executions.count - 1 { card.arrive(y: -7) }
                     y += offset + 10
                 }
+                if !step.delivered.isEmpty { flushActions() }
                 for text in step.delivered { _ = userBubble(text) }
             }
+            flushActions()
             for text in turn.queued { _ = userBubble(text, queued: true) }
             if !turn.activity.isEmpty {
                 updateLive(turn)

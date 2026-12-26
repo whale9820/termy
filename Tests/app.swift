@@ -82,18 +82,36 @@ struct AppCheck {
         assert(call.copyText == "pwd\nls")
         let plan = AgentToolCall.normalize(id: "2", name: "update_plan", arguments: ["todos": [["content": "Check", "status": "pending"]]])
         let turn = ChatPanel.Turn("Check", attachments: [], shared: false, model: "test")
-        turn.steps = [ChatPanel.Step(answer: ChatMessage(role: "assistant", content: "", toolCalls: [call, plan])),
-                      ChatPanel.Step(answer: ChatMessage(role: "assistant", content: "", command: "date"))]
+        turn.steps = [ChatPanel.Step(answer: ChatMessage(role: "assistant", content: "", toolCalls: [plan, call])),
+                      ChatPanel.Step(answer: ChatMessage(role: "assistant", content: "", command: "date")),
+                      ChatPanel.Step(answer: ChatMessage(role: "assistant", content: "Checking disk space", command: "df"))]
         turn.steps[0].executions[0].ran = true
         turn.steps[0].executions[1].ran = true
-        assert(!turn.expanded && turn.actions.map { $0.call.summary } == ["pwd …"])
-        turn.expanded.toggle()
         turn.steps[1].executions[0].ran = true
-        assert(turn.actions.map { $0.call.summary } == ["pwd …", "date"])
-        let next = ChatPanel.Turn("Next", attachments: [], shared: false, model: "test")
-        assert(next.expanded)
-        next.expanded.toggle()
-        assert(turn.expanded && !defaults.bool(forKey: "chatActionsExpanded"))
+        turn.steps[2].executions[0].ran = true
+        let local = Session(destination: .local, frame: .zero)
+        let panel = ChatPanel(local, settings: {})
+        panel.turns = [turn]
+        func groups() -> [Button] {
+            panel.transcript.subviews.compactMap { $0 as? Button }.filter { $0.caption != nil }
+        }
+        func copies() -> Int {
+            panel.transcript.subviews.flatMap { $0.subviews }.filter { $0.toolTip == "Copy" }.count
+        }
+        panel.setFrameSize(NSSize(width: 310, height: 560))
+        let headers = groups()
+        let message = panel.transcript.subviews.first { $0 is ReplyText }!
+        assert(headers.count == 2 && copies() == 0)
+        assert(headers[0].caption!.stringValue.hasPrefix("2 actions") && headers[1].caption!.stringValue.hasSuffix("df"))
+        assert(headers[0].frame.maxY <= message.frame.minY && message.frame.maxY <= headers[1].frame.minY)
+        headers[0].run()
+        panel.setFrameSize(NSSize(width: 620, height: 560))
+        assert(copies() == 2 && ChatPanel.ToolExecution(call: call).expanded)
+        groups()[1].run()
+        assert(copies() == 3)
+        groups()[0].run()
+        assert(copies() == 1 && !ChatPanel.ToolExecution(call: call).expanded)
+        local.finish()
         defaults.removeObject(forKey: "chatActionsExpanded")
         try hosts()
         let ssh = Session(destination: .ssh(Host(address: "example.org")), frame: .zero)
