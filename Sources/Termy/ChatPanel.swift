@@ -2,9 +2,6 @@ import AppKit
 
 final class ChatPanel: Surface, NSTextViewDelegate {
     struct ToolExecution {
-        var expanded = UserDefaults.standard.bool(forKey: "chatActionsExpanded") {
-            didSet { UserDefaults.standard.set(expanded, forKey: "chatActionsExpanded") }
-        }
         let call: AgentToolCall
         var ran = false
         var declined = false
@@ -12,7 +9,7 @@ final class ChatPanel: Surface, NSTextViewDelegate {
         var output: String?
     }
 
-    private struct Step {
+    struct Step {
         let answer: ChatMessage
         var executions: [ToolExecution]
 
@@ -31,7 +28,15 @@ final class ChatPanel: Surface, NSTextViewDelegate {
         }
     }
 
-    private final class Turn {
+    final class Turn {
+        var expanded = UserDefaults.standard.bool(forKey: "chatActionsExpanded") {
+            didSet { UserDefaults.standard.set(expanded, forKey: "chatActionsExpanded") }
+        }
+
+        var actions: [ToolExecution] {
+            steps.flatMap { $0.executions.filter { $0.call.name != "update_plan" && ($0.ran || $0.declined) } }
+        }
+
         let question: String
         let attachments: [ChatAttachment]
         let shared: Bool
@@ -989,6 +994,53 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                 transcript.put(copyButton(answer.content), w - 41, y - 4, 28, 26)
             }
             y += 29
+            func showAction(_ exec: ToolExecution, approval: (Int, Int)? = nil) {
+                let call = exec.call
+                let card = transcript.put(Surface(), 13, y, w - 26, 1)
+                let state = exec.declined ? "Declined" :
+                    exec.failed ? (call.name == "run_command" ? "Not run" : "Failed") :
+                    exec.output != nil ? call.doneTitle :
+                    exec.ran ? (turn.separate ? call.runningTitle : "Sent to terminal") : call.title
+                let iconName = exec.failed ? "exclamationmark.triangle" : exec.output != nil ? "checkmark.circle" : call.icon
+                let iconColor: NSColor = exec.failed ? .systemOrange : exec.output != nil ? .systemGreen : .secondary
+                card.put(symbol(iconName, 12, iconColor), 11, 6, 17, 22)
+                card.put(label(state, 12, .medium, .secondary), 34, 9, w - 76, 17)
+                var offset: CGFloat = 35
+                func code(_ text: String, color: NSColor) {
+                    let field = label(text, 13, .regular, color)
+                    field.font = .monospacedSystemFont(ofSize: 12.5, weight: .medium)
+                    let height = field.fit(w - 50, code: true)
+                    card.put(field, 12, offset, w - 50, height)
+                    offset += height + 10
+                }
+                code(call.preview, color: .ink)
+                if let output = exec.output {
+                    let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
+                    code(lines.prefix(3).map { $0.count > 120 ? $0.prefix(120) + "…" : String($0) }.joined(separator: "\n"),
+                         color: exec.failed ? .systemOrange : NSColor(0xa0d5c4))
+                    if lines.count > 3 {
+                        card.put(label("\(lines.count - 3) more line\(lines.count == 4 ? "" : "s")", 12, .medium, .secondary), 12, offset - 4, w - 52, 17)
+                        offset += 17
+                    }
+                } else if let (number, execIndex) = approval {
+                    let ask = !turn.separate ? "Run in the terminal on the left?" :
+                        call.name == "fetch_url" ? "Fetch this URL?" :
+                        "Allow on \(session?.destination.name ?? "this machine")?"
+                    card.put(label(ask, 12, .regular, .secondary), 12, offset, w - 52, 18)
+                    offset += 24
+                    let actionLabel = call.name == "run_command" ? "Run" : "Allow"
+                    card.put(Button(actionLabel, icon: "play.fill", bg: .blueAccent) { [weak self] in
+                        self?.approve(stepIndex: number, execIndex: execIndex)
+                    }, 12, offset, 104, 31)
+                    card.put(Button("Decline", bg: .field) { [weak self] in
+                        self?.decline(stepIndex: number, execIndex: execIndex)
+                    }, 124, offset, 91, 31)
+                    offset += 43
+                }
+                card.frame.size.height = offset
+                y += offset + 4
+            }
+            var showedActions = false
             for (number, step) in turn.steps.enumerated() {
                 let latest = last && number == turn.steps.count - 1
                 let text = step.answer.proposal?.text ?? step.answer.content.trimmed
@@ -1002,98 +1054,60 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                 let nextPending = step.nextPendingIndex
                 for (execIndex, exec) in step.executions.enumerated() {
                     let call = exec.call
-                    let card = transcript.put(Surface(NSColor(0x161928), 10), 13, y, w - 26, 1)
-                    card.outline(.line)
-                    if call.name == "update_plan" {
-                        let items = call.planItems
-                        let done = items.filter { $0.status == "completed" }.count
-                        card.put(symbol("checklist", 12, NSColor(0x70beff)), 11, 6, 17, 22)
-                        card.put(label("Plan · \(done)/\(items.count) done", 12, .medium, .secondary), 34, 9, w - 64, 17)
-                        var offset: CGFloat = 34
-                        for item in items {
-                            let iconName = item.status == "completed" ? "checkmark.circle.fill" : item.status == "in_progress" ? "circle.inset.filled" : "circle"
-                            let iconColor: NSColor = item.status == "completed" ? .systemGreen : item.status == "in_progress" ? NSColor(0x70beff) : .secondary
-                            let rowLabel = label(item.content, 12.5, .regular, item.status == "completed" ? .secondary : .ink)
-                            let rowHeight = rowLabel.fit(w - 76)
-                            card.put(symbol(iconName, 11, iconColor), 12, offset + 1, 16, 16)
-                            card.put(rowLabel, 32, offset, w - 76, rowHeight)
-                            offset += max(20, rowHeight) + 4
+                    if call.name != "update_plan" {
+                        if !exec.ran && !exec.declined {
+                            if latest && execIndex == nextPending && session?.readyForChat == true && turn.activity.isEmpty {
+                                showAction(exec, approval: (number, execIndex))
+                            }
+                            continue
                         }
-                        offset += 6
-                        card.frame.size.height = offset
-                        if reveal && latest && execIndex == step.executions.count - 1 { card.arrive(y: -7) }
-                        y += offset + 10
-                        continue
-                    }
-                    let available = latest && execIndex == nextPending && session?.readyForChat == true && turn.activity.isEmpty
-                    let state = exec.declined ? "Declined" :
-                        exec.failed ? (call.name == "run_command" ? "Not run" : "Failed") :
-                        exec.output != nil ? call.doneTitle :
-                        exec.ran ? (turn.separate ? call.runningTitle : "Sent to terminal") : call.title
-                    let iconName = exec.failed ? "exclamationmark.triangle" : exec.output != nil ? "checkmark.circle" : call.icon
-                    let iconColor: NSColor = exec.failed ? .systemOrange : exec.output != nil ? .systemGreen : .secondary
-                    let approving = available && !exec.ran && !exec.declined
-                    if approving {
-                        card.put(symbol(iconName, 12, iconColor), 11, 6, 17, 22)
-                        card.put(label(state, 12, .medium, .secondary), 34, 9, w - 109, 17)
-                    } else {
-                        let summary = "\(state) · \(call.summary)"
-                        let header = Button(summary, icon: exec.expanded ? "chevron.down" : "chevron.right",
-                                            color: .secondary, inset: 8) { [weak self, weak turn] in
+                        guard !showedActions else { continue }
+                        showedActions = true
+                        let actions = turn.actions
+                        let failed = actions.filter(\.failed).count
+                        let declined = actions.filter(\.declined).count
+                        var summary = actions.count == 1 ? "1 action" : "\(actions.count) actions"
+                        if failed > 0 { summary += " · \(failed) failed" }
+                        if declined > 0 { summary += " · \(declined) declined" }
+                        if let recent = actions.last {
+                            summary += " · \(recent.call.title) · \(recent.call.transcriptSummary)"
+                        }
+                        let header = Button(summary, icon: turn.expanded ? "chevron.down" : "chevron.right",
+                                            color: failed > 0 ? .systemOrange : .secondary, inset: 2) { [weak self, weak turn] in
                             guard let self, let turn else { return }
                             let origin = transcript.visibleRect.origin
-                            turn.steps[number].executions[execIndex].expanded.toggle()
+                            turn.expanded.toggle()
                             renderTranscript(bottom: false)
                             transcript.scroll(origin)
                         }
                         header.caption?.font = .systemFont(ofSize: 12, weight: .medium)
                         header.caption?.maximumNumberOfLines = 1
                         header.glyph?.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
-                        header.glyph?.contentTintColor = iconColor
                         header.toolTip = summary
-                        header.setAccessibilityExpanded(exec.expanded)
-                        card.put(header, 0, 0, w - 62, 34)
-                    }
-                    card.put(copyButton(call.copyText), w - 60, 4, 28, 26)
-                    if !approving && !exec.expanded {
-                        card.frame.size.height = 34
-                        y += 40
+                        header.setAccessibilityExpanded(turn.expanded)
+                        transcript.put(header, 13, y, w - 26, 28)
+                        y += 34
+                        if turn.expanded {
+                            for action in actions { showAction(action) }
+                        }
                         continue
                     }
-                    var offset: CGFloat = 35
-                    func code(_ text: String, color: NSColor) {
-                        let field = label(text, 13, .regular, color)
-                        field.font = .monospacedSystemFont(ofSize: 12.5, weight: .medium)
-                        let height = field.fit(w - 50, code: true)
-                        card.put(field, 12, offset, w - 50, height)
-                        offset += height + 10
+                    let card = transcript.put(Surface(NSColor(0x161928), 10), 13, y, w - 26, 1)
+                    let items = call.planItems
+                    let done = items.filter { $0.status == "completed" }.count
+                    card.put(symbol("checklist", 12, NSColor(0x70beff)), 11, 6, 17, 22)
+                    card.put(label("Plan · \(done)/\(items.count) done", 12, .medium, .secondary), 34, 9, w - 64, 17)
+                    var offset: CGFloat = 34
+                    for item in items {
+                        let iconName = item.status == "completed" ? "checkmark.circle.fill" : item.status == "in_progress" ? "circle.inset.filled" : "circle"
+                        let iconColor: NSColor = item.status == "completed" ? .systemGreen : item.status == "in_progress" ? NSColor(0x70beff) : .secondary
+                        let rowLabel = label(item.content, 12.5, .regular, item.status == "completed" ? .secondary : .ink)
+                        let rowHeight = rowLabel.fit(w - 76)
+                        card.put(symbol(iconName, 11, iconColor), 12, offset + 1, 16, 16)
+                        card.put(rowLabel, 32, offset, w - 76, rowHeight)
+                        offset += max(20, rowHeight) + 4
                     }
-                    code(call.preview, color: .ink)
-                    if let output = exec.output {
-                        card.put(Surface(.line), 12, offset, w - 50, 1)
-                        offset += 10
-                        let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
-                        code(lines.prefix(3).map { $0.count > 120 ? $0.prefix(120) + "…" : String($0) }.joined(separator: "\n"),
-                             color: exec.failed ? .systemOrange : NSColor(0xa0d5c4))
-                        if lines.count > 3 {
-                            card.put(label("\(lines.count - 3) more line\(lines.count == 4 ? "" : "s")", 12, .medium, .secondary), 12, offset - 4, w - 52, 17)
-                            offset += 17
-                        }
-                    } else if approving {
-                        let ask = !turn.separate ? "Run in the terminal on the left?" :
-                            call.name == "fetch_url" ? "Fetch this URL?" :
-                            "Allow on \(session?.destination.name ?? "this machine")?"
-                        card.put(label(ask, 12, .regular, .secondary), 12, offset, w - 52, 18)
-                        offset += 24
-                        let actionLabel = call.name == "run_command" ? "Run" : "Allow"
-                        card.put(Button(actionLabel, icon: "play.fill", bg: .blueAccent) { [weak self] in
-                            self?.approve(stepIndex: number, execIndex: execIndex)
-                        }, 12, offset, 104, 31)
-                        card.put(Button("Decline", bg: .field) { [weak self] in
-                            self?.decline(stepIndex: number, execIndex: execIndex)
-                        }, 124, offset, 91, 31)
-                        offset += 43
-                    }
+                    offset += 6
                     card.frame.size.height = offset
                     if reveal && latest && execIndex == step.executions.count - 1 { card.arrive(y: -7) }
                     y += offset + 10

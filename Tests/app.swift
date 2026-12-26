@@ -79,13 +79,20 @@ struct AppCheck {
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: "chatActionsExpanded")
         let call = AgentToolCall.normalize(id: "1", name: "run_command", arguments: ["command": "pwd\nls"])
-        var firstAction = ChatPanel.ToolExecution(call: call)
-        assert(!firstAction.expanded && call.summary == "pwd …")
-        firstAction.expanded.toggle()
-        var nextAction = ChatPanel.ToolExecution(call: call)
-        assert(nextAction.expanded)
-        nextAction.expanded.toggle()
-        assert(firstAction.expanded && !ChatPanel.ToolExecution(call: call).expanded)
+        let plan = AgentToolCall.normalize(id: "2", name: "update_plan", arguments: ["todos": [["content": "Check", "status": "pending"]]])
+        let turn = ChatPanel.Turn("Check", attachments: [], shared: false, model: "test")
+        turn.steps = [ChatPanel.Step(answer: ChatMessage(role: "assistant", content: "", toolCalls: [call, plan])),
+                      ChatPanel.Step(answer: ChatMessage(role: "assistant", content: "", command: "date"))]
+        turn.steps[0].executions[0].ran = true
+        turn.steps[0].executions[1].ran = true
+        assert(!turn.expanded && turn.actions.map { $0.call.summary } == ["pwd …"])
+        turn.expanded.toggle()
+        turn.steps[1].executions[0].ran = true
+        assert(turn.actions.map { $0.call.summary } == ["pwd …", "date"])
+        let next = ChatPanel.Turn("Next", attachments: [], shared: false, model: "test")
+        assert(next.expanded)
+        next.expanded.toggle()
+        assert(turn.expanded && !defaults.bool(forKey: "chatActionsExpanded"))
         defaults.removeObject(forKey: "chatActionsExpanded")
         try hosts()
         let ssh = Session(destination: .ssh(Host(address: "example.org")), frame: .zero)
