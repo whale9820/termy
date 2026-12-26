@@ -36,6 +36,17 @@ func hostsRoundTrip() throws {
     assert(host.tags == ["dev", "cloud"])
     assert(host.matches("ROOT@EXAMPLE cloud"))
     try store.update(host)
+    let known = directory.appending(path: "known_hosts")
+    let key = " ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + String(repeating: "A", count: 43) + "\n"
+    let defaultEntry = "example.org" + key
+    let target = Host(address: "Example.org", port: 2222)
+    try Data((defaultEntry + "[example.org]:2222" + key).utf8).write(to: known)
+    try target.forgetKeys(in: known)
+    assert(try! Data(contentsOf: known) == Data(defaultEntry.utf8))
+    let shared = Data(("example.org,other.org" + key).utf8)
+    try shared.write(to: known)
+    assert((try? host.forgetKeys(in: known)) == nil)
+    assert(try! Data(contentsOf: known) == shared)
     var stale = try Store(file: file)
     host.port = 2222
     try store.update(host)

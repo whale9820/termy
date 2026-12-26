@@ -77,6 +77,16 @@ struct AppCheck {
     static func main() throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         try hosts()
+        let ssh = Session(destination: .ssh(Host(address: "example.org")), frame: .zero)
+        let rejected = "Host key verification failed."
+        precondition(ssh.failureReason(rejected) != nil && ssh.changedKey == nil)
+        let warning = """
+        debug1: Server host key: ssh-ed25519 SHA256:fixture
+        @ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @
+        Offending ED25519 key in \(Host.knownHosts.path):1
+        \(rejected)
+        """
+        precondition(ssh.failureReason(warning) != nil && ssh.changedKey == "SHA256:fixture")
         let folder = FileManager.default.temporaryDirectory.appending(path: "termy-check-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }

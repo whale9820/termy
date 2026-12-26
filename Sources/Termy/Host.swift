@@ -84,6 +84,41 @@ struct Host: Codable, Equatable, Identifiable {
         }
     }
 
+    static let knownHosts = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".ssh/known_hosts")
+
+    var keyName: String {
+        port == 22 ? address.lowercased() : "[\(address.lowercased())]:\(port)"
+    }
+
+    func forgetKeys(in file: URL) throws {
+        try validate()
+        let original = try Data(contentsOf: file)
+        let copy = file.deletingLastPathComponent().appending(path: UUID().uuidString)
+        try original.write(to: copy, options: .withoutOverwriting)
+        defer {
+            try? FileManager.default.removeItem(at: copy)
+            try? FileManager.default.removeItem(at: copy.appendingPathExtension("old"))
+        }
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
+        task.arguments = ["-R", keyName, "-f", copy.path]
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        try task.run()
+        task.waitUntilExit()
+        let updated = try Data(contentsOf: copy)
+        let remaining = Set(updated.split(separator: 10))
+        let removed = original.split(separator: 10).filter { !remaining.contains($0) }
+        guard task.terminationStatus == 0, !removed.isEmpty, removed.allSatisfy({ line in
+            let name = line.prefix { $0 != 32 && $0 != 9 }
+            return name.starts(with: "|1|".utf8) || String(decoding: name, as: UTF8.self).lowercased() == keyName
+        }), try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
+            try Data(contentsOf: file) == original else {
+            throw Issue("Couldn’t safely remove the saved keys. Review ~/.ssh/known_hosts manually.")
+        }
+        try updated.write(to: file, options: .atomic)
+    }
+
     var arguments: [String] {
         var args = ["-F", "none", "-tt", "-p", String(port), "-l", user, "-o", "StrictHostKeyChecking=ask", "-o", "UseKeychain=no"]
         if !key.isEmpty {

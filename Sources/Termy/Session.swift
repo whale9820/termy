@@ -83,6 +83,7 @@ final class Session: TerminalViewDelegate {
     var ended = false
     var connecting = false
     var failure: String?
+    private(set) var changedKey: String?
     var stage = ""
     var promptVisible = false
     var onExit: (() -> Void)?
@@ -117,6 +118,7 @@ final class Session: TerminalViewDelegate {
     func start() {
         guard !pendingRestart else { return }
         reportedDirectory = nil
+        changedKey = nil
         closeAgent()
         stopMonitor()
         ended = false
@@ -321,7 +323,7 @@ final class Session: TerminalViewDelegate {
 
     private func terminalText() -> String {
         let snapshot = terminal.terminalContentSnapshot(region: .rows(firstRow..<Int.max), buffer: .normal)
-        return snapshot?.rows.map(\.text).joined(separator: "\n") ?? ""
+        return snapshot?.rows.map(\.text).joined() ?? ""
     }
 
     var readyForChat: Bool {
@@ -388,10 +390,10 @@ final class Session: TerminalViewDelegate {
         return output.prefix(6000) + "\n[Output truncated]\n" + output.suffix(6000)
     }
 
-    private func failureReason(_ plain: String) -> String? {
-        let lines = plain.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.hasPrefix("debug1:") }
+    func failureReason(_ plain: String) -> String? {
+        let lines = plain.split(whereSeparator: \.isNewline).map(String.init)
         func match(_ needles: [String]) -> String? {
-            lines.last { line in needles.contains { line.contains($0) } }?.trimmed
+            lines.last { line in !line.hasPrefix("debug1:") && needles.contains { line.contains($0) } }?.trimmed
         }
         if let line = match(["Could not resolve hostname"]) { return line }
         if let line = match(["Permission denied ("]) {
@@ -406,7 +408,15 @@ final class Session: TerminalViewDelegate {
         if let line = match(["No route to host"]) { return line }
         if let line = match(["Network is unreachable"]) { return line }
         if match(["Host key verification failed"]) != nil {
-            return "The server's host key changed or is not trusted. Open the session to verify it."
+            if plain.contains("REMOTE HOST IDENTIFICATION HAS CHANGED!") {
+                guard let line = lines.first(where: { $0.hasPrefix("debug1: Server host key: ") }),
+                      let fingerprint = line.split(separator: " ").last, fingerprint.hasPrefix("SHA256:"),
+                      lines.contains(where: { $0.hasPrefix("Offending ") && $0.contains(" key in " + Host.knownHosts.path + ":") })
+                else { return "The server’s host key changed. Ask your administrator to verify the key and update the SSH trust file." }
+                changedKey = String(fingerprint)
+                return "Host key changed. Verify this fingerprint with your administrator.\n\(fingerprint)\nChoose Retry to review the saved keys."
+            }
+            return "Host key not accepted. Retry and verify the fingerprint in the terminal before typing yes."
         }
         if let line = match(["kex_exchange_identification", "Connection reset by peer"]) {
             return line.replacingOccurrences(of: "kex_exchange_identification: ", with: "")

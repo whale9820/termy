@@ -608,8 +608,18 @@ final class Workspace: Surface, NSTextFieldDelegate {
     @objc func reconnect() {
         guard launcher == nil, let current, current.ended else { return }
         if case .ssh(let host, _) = current.destination {
-            do { try host.validate() }
-            catch { report(error); return }
+            do {
+                try host.validate()
+                if let fingerprint = current.changedKey {
+                    let alert = NSAlert()
+                    alert.messageText = "Forget saved SSH keys for \(host.keyName)?"
+                    alert.informativeText = "A changed key could mean someone is intercepting the connection. Verify this fingerprint independently before continuing.\n\n\(fingerprint)\n\nThis removes all keys for this address and port from ~/.ssh/known_hosts for all SSH clients. Only accept the same fingerprint when SSH asks again."
+                    alert.addButton(withTitle: "Cancel")
+                    alert.addButton(withTitle: "Forget and Retry")
+                    guard alert.runModal() == .alertSecondButtonReturn, self.current === current else { return }
+                    try host.forgetKeys(in: Host.knownHosts)
+                }
+            } catch { report(error); return }
         }
         current.reconnect()
         recordOpen(current.destination)
