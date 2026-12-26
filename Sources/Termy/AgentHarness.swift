@@ -355,6 +355,14 @@ struct AgentToolCall: Equatable {
         }
     }
 
+    var copyText: String {
+        switch name {
+        case "run_command": return arguments["command"] as? String ?? summary
+        case "fetch_url": return arguments["url"] as? String ?? summary
+        default: return summary
+        }
+    }
+
     var transcriptSummary: String {
         let s = summary
         return s.count > 240 ? String(s.prefix(240)) + "…" : s

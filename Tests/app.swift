@@ -79,6 +79,7 @@ struct AppCheck {
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: "chatActionsExpanded")
         let call = AgentToolCall.normalize(id: "1", name: "run_command", arguments: ["command": "pwd\nls"])
+        assert(call.copyText == "pwd\nls")
         let plan = AgentToolCall.normalize(id: "2", name: "update_plan", arguments: ["todos": [["content": "Check", "status": "pending"]]])
         let turn = ChatPanel.Turn("Check", attachments: [], shared: false, model: "test")
         turn.steps = [ChatPanel.Step(answer: ChatMessage(role: "assistant", content: "", toolCalls: [call, plan])),

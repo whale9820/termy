@@ -996,7 +996,8 @@ final class ChatPanel: Surface, NSTextViewDelegate {
             y += 29
             func showAction(_ exec: ToolExecution, approval: (Int, Int)? = nil) {
                 let call = exec.call
-                let card = transcript.put(Surface(), 13, y, w - 26, 1)
+                let card = transcript.put(Surface(NSColor(0x161928), 10), 13, y, w - 26, 1)
+                card.outline(.line)
                 let state = exec.declined ? "Declined" :
                     exec.failed ? (call.name == "run_command" ? "Not run" : "Failed") :
                     exec.output != nil ? call.doneTitle :
@@ -1004,7 +1005,8 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                 let iconName = exec.failed ? "exclamationmark.triangle" : exec.output != nil ? "checkmark.circle" : call.icon
                 let iconColor: NSColor = exec.failed ? .systemOrange : exec.output != nil ? .systemGreen : .secondary
                 card.put(symbol(iconName, 12, iconColor), 11, 6, 17, 22)
-                card.put(label(state, 12, .medium, .secondary), 34, 9, w - 76, 17)
+                card.put(label(state, 12, .medium, .secondary), 34, 9, w - 109, 17)
+                card.put(copyButton(call.copyText), w - 60, 4, 28, 26)
                 var offset: CGFloat = 35
                 func code(_ text: String, color: NSColor) {
                     let field = label(text, 13, .regular, color)
@@ -1015,6 +1017,8 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                 }
                 code(call.preview, color: .ink)
                 if let output = exec.output {
+                    card.put(Surface(.line), 12, offset, w - 50, 1)
+                    offset += 10
                     let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
                     code(lines.prefix(3).map { $0.count > 120 ? $0.prefix(120) + "…" : String($0) }.joined(separator: "\n"),
                          color: exec.failed ? .systemOrange : NSColor(0xa0d5c4))
@@ -1038,7 +1042,7 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                     offset += 43
                 }
                 card.frame.size.height = offset
-                y += offset + 4
+                y += offset + 10
             }
             var showedActions = false
             for (number, step) in turn.steps.enumerated() {
@@ -1093,6 +1097,7 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                         continue
                     }
                     let card = transcript.put(Surface(NSColor(0x161928), 10), 13, y, w - 26, 1)
+                    card.outline(.line)
                     let items = call.planItems
                     let done = items.filter { $0.status == "completed" }.count
                     card.put(symbol("checklist", 12, NSColor(0x70beff)), 11, 6, 17, 22)
