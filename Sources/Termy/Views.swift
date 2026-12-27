@@ -5,6 +5,8 @@ extension NSColor {
         self.init(srgbRed: CGFloat(hex >> 16) / 255, green: CGFloat(hex >> 8 & 255) / 255,
                   blue: CGFloat(hex & 255) / 255, alpha: 1)
     }
+    static let backdrop = NSColor(0x10121d)
+    static let terminal = NSColor(0x181a29)
     static let canvas = NSColor(0x1e2032)
     static let panel = NSColor(0x282b3c)
     static let line = NSColor(0x343747)
@@ -348,7 +350,8 @@ final class ConnectionOverlay: Surface {
     var hostsAction: (() -> Void)?
 
     init() {
-        super.init(NSColor(0x181a29))
+        super.init(.terminal, 12)
+        outline(.line)
         retry = Button("Retry", icon: "arrow.clockwise", bg: .blueAccent) { [weak self] in self?.retryAction?() }
         hosts = Button("Back to Hosts", icon: "chevron.left", bg: .field) { [weak self] in self?.hostsAction?() }
         addSubview(spinner)

@@ -71,6 +71,19 @@ struct AppCheck {
         workspace.inspector!.address.stringValue = "draft.example.org"
         workspace.delete([workspace.hosts[0]])
         precondition(workspace.inspector?.address.stringValue == "draft.example.org", "deleting another host keeps unsaved edits")
+        let session = Session(destination: .ssh(Host(address: "example.org")), frame: .zero)
+        let card = workspace.terminalCard
+        workspace.show(session)
+        for size in [NSSize(width: 880, height: 590), NSSize(width: 1200, height: 700)] {
+            workspace.setFrameSize(size)
+            precondition(card.superview === workspace && session.terminal.frame == card.frame.insetBy(dx: 14, dy: 12),
+                         "the terminal keeps its padding when resized")
+        }
+        session.connecting = true
+        workspace.updateConnection()
+        precondition(workspace.connection.superview === workspace && workspace.connection.frame == card.frame, "the connection screen covers the card")
+        workspace.show(nil)
+        precondition(card.superview == nil && session.terminal.superview == nil && workspace.connection.superview == nil, "the card leaves with its terminal")
     }
 
     @MainActor

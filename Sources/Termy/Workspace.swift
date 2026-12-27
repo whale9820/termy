@@ -21,6 +21,11 @@ final class Workspace: Surface, NSTextFieldDelegate {
     var current: Session?
     private var chatOpen = !UserDefaults.standard.bool(forKey: "chatCollapsed")
     let connection = ConnectionOverlay()
+    let terminalCard: Surface = {
+        let card = Surface(.terminal, 12)
+        card.outline(.line)
+        return card
+    }()
     var connectionAnimation = 0
     weak var connectionSession: Session?
     var launcher: Launcher?
@@ -104,9 +109,11 @@ final class Workspace: Surface, NSTextFieldDelegate {
         chatOpen ? min(400, max(314, floor(bounds.width * 0.26))) + 8 : 0
     }
 
-    var terminalFrame: NSRect {
+    private var cardFrame: NSRect {
         NSRect(x: 8, y: 58, width: bounds.width - 16 - chatWidth, height: bounds.height - 66)
     }
+
+    var terminalFrame: NSRect { cardFrame.insetBy(dx: 14, dy: 12) }
 
     func refresh() {
         guard bounds.width > 0 else { return }
@@ -121,7 +128,7 @@ final class Workspace: Surface, NSTextFieldDelegate {
             return
         }
         if let current {
-            var frame = terminalFrame
+            var frame = cardFrame
             if chatOpen && current.chat?.drivingTerminal == true {
                 frame.size.height -= 72
                 put(agentBar, frame.minX, frame.maxY + 8, frame.width, 64)
@@ -133,7 +140,8 @@ final class Workspace: Surface, NSTextFieldDelegate {
                 agentBar.put(agentText, start + 30, 21, text, 22)
                 agentBar.put(agentStop, start + 30 + text + 18, 16, 92, 32)
             }
-            current.terminal.frame = frame
+            terminalCard.frame = frame
+            current.terminal.frame = frame.insetBy(dx: 14, dy: 12)
             if chatOpen {
                 if current.chat == nil {
                     current.chat = ChatPanel(current) { [weak self] in self?.openSettings(chat: true) }
@@ -142,7 +150,7 @@ final class Workspace: Surface, NSTextFieldDelegate {
                     put(chat, w - chatWidth, 58, chatWidth - 8, h - 15)
                 }
             }
-            if connection.superview != nil { put(connection, 0, 51, w - chatWidth, h) }
+            if connection.superview != nil { connection.frame = frame }
             return
         }
         let left: CGFloat = w < 1080 ? 152 : 184
@@ -489,6 +497,7 @@ final class Workspace: Surface, NSTextFieldDelegate {
     private func detachTerminal() {
         current?.chat?.removeFromSuperview()
         current?.terminal.removeFromSuperview()
+        terminalCard.removeFromSuperview()
         connection.removeFromSuperview()
         connectionSession = nil
     }
@@ -501,9 +510,10 @@ final class Workspace: Surface, NSTextFieldDelegate {
         detachTerminal()
         current = session
         dashboard.isHidden = session != nil
-        layer?.backgroundColor = (session == nil ? NSColor.line : NSColor(0x181a29)).cgColor
+        layer?.backgroundColor = (session == nil ? NSColor.line : .backdrop).cgColor
         if let session {
             session.terminal.frame = terminalFrame
+            addSubview(terminalCard)
             addSubview(session.terminal)
         }
         refresh()
@@ -537,7 +547,7 @@ final class Workspace: Surface, NSTextFieldDelegate {
         let reveal = changed && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         connection.isHidden = false
         addSubview(connection, positioned: .above, relativeTo: session.terminal)
-        put(connection, 0, 51, bounds.width - chatWidth, bounds.height - 51)
+        connection.frame = terminalCard.frame
         if session.failure != nil, window?.firstResponder === session.terminal { window?.makeFirstResponder(connection) }
         if reveal {
             let fade = CABasicAnimation(keyPath: "opacity")

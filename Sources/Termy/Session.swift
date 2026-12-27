@@ -106,7 +106,7 @@ final class Session: TerminalViewDelegate {
         self.destination = destination
         terminal = RemoteTerminal(frame: frame, font: .monospacedSystemFont(ofSize: 14, weight: .regular),
                                   options: TerminalOptions(scrollback: 20_000))
-        terminal.nativeBackgroundColor = NSColor(0x181a29)
+        terminal.nativeBackgroundColor = .terminal
         terminal.nativeForegroundColor = .ink
         terminal.terminalDelegate = self
         terminal.session = self
