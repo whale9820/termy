@@ -267,6 +267,38 @@ struct AgentToolCall: Equatable {
         }
     }
 
+    private var phrase: (done: String, running: String, one: String, many: String) {
+        switch name {
+        case "run_command": return ("ran", "running", "command", "commands")
+        case "read_file": return ("read", "reading", "file", "files")
+        case "write_file": return ("wrote", "writing", "file", "files")
+        case "edit_file": return ("edited", "editing", "file", "files")
+        case "delete_file": return ("deleted", "deleting", "item", "items")
+        case "list_dir": return ("listed", "listing", "directory", "directories")
+        case "find_files", "grep_search": return ("searched for", "searching for", "pattern", "patterns")
+        case "git_inspect": return ("ran", "running", "git check", "git checks")
+        case "manage_process": return ("checked", "checking", "process", "processes")
+        case "fetch_url": return ("fetched", "fetching", "URL", "URLs")
+        default: return ("called", "calling", "tool", "tools")
+        }
+    }
+
+    static func groupSummary(_ calls: [AgentToolCall], running: Bool) -> String {
+        var order: [String] = []
+        var groups: [String: [AgentToolCall]] = [:]
+        for call in calls {
+            let key = call.phrase.done + call.phrase.one
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(call)
+        }
+        let text = order.compactMap { groups[$0] }.map { group in
+            let phrase = group[0].phrase
+            let count = phrase.one == "file" ? Set(group.map { $0.arguments["path"] as? String ?? "" }).count : group.count
+            return "\(running ? phrase.running : phrase.done) \(count) \(count == 1 ? phrase.one : phrase.many)"
+        }.joined(separator: ", ")
+        return text.prefix(1).uppercased() + text.dropFirst() + (running ? "…" : "")
+    }
+
     var summary: String {
         let a = arguments
         switch name {

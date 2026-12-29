@@ -624,6 +624,8 @@ func agentHarness() throws {
     let planCall = AgentToolCall.normalize(id: "4", name: "update_plan", arguments: ["todos": [["content": "Step 1", "status": "in_progress"]]])
     let listJobsCall = AgentToolCall.normalize(id: "5", name: "manage_process", arguments: ["action": "list"])
     let killJobCall = AgentToolCall.normalize(id: "6", name: "manage_process", arguments: ["action": "kill", "job_id": "bg-1"])
+    assert(AgentToolCall.groupSummary([readCall, fetchCall, readCall], running: false) == "Read 1 file, fetched 1 URL")
+    assert(AgentToolCall.groupSummary([listJobsCall, killJobCall], running: true) == "Checking 2 processes…")
     assert(!CommandMode.ask.allows(readCall, harness: true) && CommandMode.auto.allows(readCall, harness: true) && CommandMode.bypass.allows(readCall, harness: true))
     assert(!CommandMode.ask.allows(writeCall, harness: true) && !CommandMode.auto.allows(writeCall, harness: true) && CommandMode.bypass.allows(writeCall, harness: true))
     assert(!CommandMode.ask.allows(fetchCall, harness: true) && !CommandMode.auto.allows(fetchCall, harness: true) && CommandMode.bypass.allows(fetchCall, harness: true))

@@ -891,8 +891,13 @@ final class ChatPanel: Surface, NSTextViewDelegate {
             updateLive(turn)
             return
         }
-        transcript.subviews = []
-        activityIcon.stop()
+        let wasLive = live.superview === transcript
+        if wasLive, turns.last?.activity.isEmpty == false {
+            transcript.subviews = [live]
+        } else {
+            transcript.subviews = []
+            activityIcon.stop()
+        }
         if turns.isEmpty && notice.isEmpty {
             let setup = provider == nil
             y = max(10, floor((h - (setup ? 172 : 269)) * 0.4))
@@ -926,6 +931,7 @@ final class ChatPanel: Surface, NSTextViewDelegate {
             }
             return
         }
+        let plans = currentPlans()
         for (index, turn) in turns.enumerated() {
             let last = index == turns.count - 1
             if !turn.attachments.isEmpty {
@@ -1041,16 +1047,14 @@ final class ChatPanel: Surface, NSTextViewDelegate {
             }
             var actions: [ToolExecution] = []
             var firstStep = 0, firstIndex = 0
-            func flushActions() {
+            func flushActions(running: Bool = false) {
                 guard let first = actions.first else { return }
                 let failed = actions.filter(\.failed).count
                 let declined = actions.filter(\.declined).count
-                var summary = actions.count == 1 ? "1 action" : "\(actions.count) actions"
-                if failed > 0 { summary += " · \(failed) failed" }
-                if declined > 0 { summary += " · \(declined) declined" }
-                if let recent = actions.last {
-                    summary += " · \(recent.call.title) · \(recent.call.transcriptSummary)"
-                }
+                var parts = [AgentToolCall.groupSummary(actions.filter { !$0.declined }.map(\.call), running: running)]
+                if failed > 0 { parts.append("\(failed) failed") }
+                if declined > 0 { parts.append("\(declined) declined") }
+                let summary = parts.filter { !$0.isEmpty }.joined(separator: " · ")
                 let header = Button(summary, icon: first.expanded ? "chevron.down" : "chevron.right",
                                     color: failed > 0 ? .systemOrange : .secondary, inset: 2) { [weak self, weak turn, firstStep, firstIndex] in
                     guard let self, let turn else { return }
@@ -1068,6 +1072,9 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                 y += 34
                 if first.expanded {
                     for action in actions { showAction(action) }
+                } else if running, let recent = actions.last {
+                    transcript.put(label("⎿  " + recent.call.transcriptSummary, 12, .regular, .secondary), 32, y - 6, w - 48, 18)
+                    y += 18
                 }
                 actions.removeAll()
             }
@@ -1097,10 +1104,10 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                         actions.append(exec)
                         continue
                     }
+                    guard let items = plans[[index, number, execIndex]] else { continue }
                     flushActions()
                     let card = transcript.put(Surface(NSColor(0x161928), 10), 13, y, w - 26, 1)
                     card.outline(.line)
-                    let items = call.planItems
                     let done = items.filter { $0.status == "completed" }.count
                     card.put(symbol("checklist", 12, NSColor(0x70beff)), 11, 6, 17, 22)
                     card.put(label("Plan · \(done)/\(items.count) done", 12, .medium, .secondary), 34, 9, w - 64, 17)
@@ -1122,12 +1129,12 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                 if !step.delivered.isEmpty { flushActions() }
                 for text in step.delivered { _ = userBubble(text) }
             }
-            flushActions()
+            flushActions(running: last && !turn.activity.isEmpty)
             for text in turn.queued { _ = userBubble(text, queued: true) }
             if !turn.activity.isEmpty {
                 updateLive(turn)
                 activityIcon.start()
-                if reveal { live.arrive(y: -4) }
+                if reveal && !wasLive { live.arrive(y: -4) }
             } else {
                 let tokens = turn.steps.compactMap(\.answer.tokens)
                 var metrics = turn.elapsed < 0.1 ? "< 0.1 s" : String(format: "%.1f s", turn.elapsed)
@@ -1145,6 +1152,27 @@ final class ChatPanel: Surface, NSTextViewDelegate {
             transcript.put(info, 17, y, w - 34, height)
             y += height + 10
         }
+    }
+
+    private func currentPlans() -> [[Int]: [AgentPlanItem]] {
+        var plans: [[Int]: [AgentPlanItem]] = [:]
+        var current: [Int] = []
+        var updatedIn: Int?
+        for (turnIndex, turn) in turns.enumerated() {
+            for (stepIndex, step) in turn.steps.enumerated() {
+                for (execIndex, exec) in step.executions.enumerated() where !exec.failed && !exec.declined {
+                    let items = exec.call.planItems
+                    guard !items.isEmpty else { continue }
+                    let previous = plans[current] ?? []
+                    let continues = previous.contains { $0.status != "completed" }
+                        && !Set(previous.map(\.content)).isDisjoint(with: items.map(\.content))
+                    if updatedIn != turnIndex && !continues { current = [turnIndex, stepIndex, execIndex] }
+                    updatedIn = turnIndex
+                    plans[current] = items
+                }
+            }
+        }
+        return plans
     }
 
     private func copyButton(_ text: String) -> Button {

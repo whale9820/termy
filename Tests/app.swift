@@ -115,7 +115,7 @@ struct AppCheck {
         let headers = groups()
         let message = panel.transcript.subviews.first { $0 is ReplyText }!
         assert(headers.count == 2 && copies() == 0)
-        assert(headers[0].caption!.stringValue.hasPrefix("2 actions") && headers[1].caption!.stringValue.hasSuffix("df"))
+        assert(headers[0].caption!.stringValue == "Ran 2 commands" && headers[1].caption!.stringValue == "Ran 1 command")
         assert(headers[0].frame.maxY <= message.frame.minY && message.frame.maxY <= headers[1].frame.minY)
         headers[0].run()
         panel.setFrameSize(NSSize(width: 620, height: 560))
@@ -124,6 +124,38 @@ struct AppCheck {
         assert(copies() == 3)
         groups()[0].run()
         assert(copies() == 1 && !ChatPanel.ToolExecution(call: call).expanded)
+        groups()[1].run()
+        func planned(_ status: String, _ content: String = "Check") -> ChatPanel.Step {
+            let update = AgentToolCall.normalize(id: "3", name: "update_plan", arguments: ["todos": [["content": content, "status": status]]])
+            var step = ChatPanel.Step(answer: ChatMessage(role: "assistant", content: "", toolCalls: [update]))
+            step.executions[0].ran = true
+            return step
+        }
+        func planTitles() -> [String] {
+            panel.transcript.subviews.flatMap(\.subviews).compactMap { ($0 as? NSTextField)?.stringValue }.filter { $0.hasPrefix("Plan ·") }
+        }
+        func redraw() { panel.setFrameSize(NSSize(width: panel.frame.width == 620 ? 600 : 620, height: 560)) }
+        turn.steps.append(planned("in_progress"))
+        turn.activity = "Running…"
+        redraw()
+        assert(planTitles() == ["Plan · 0/1 done"] && groups().last!.caption!.stringValue == "Running 1 command…")
+        func spinner() -> Spinner? { panel.transcript.subviews.flatMap(\.subviews).compactMap { $0 as? Spinner }.first }
+        let spinning = spinner()!
+        let animation = spinning.layer!.sublayers!.first!.animation(forKey: "spin")
+        turn.activity = "Reading tool output"
+        redraw()
+        assert(spinner() === spinning && spinning.layer!.sublayers!.first!.animation(forKey: "spin") === animation)
+        turn.activity = ""
+        let followUp = ChatPanel.Turn("Continue", attachments: [], shared: false, model: "test")
+        followUp.steps = [planned("completed"), planned("completed")]
+        panel.turns.append(followUp)
+        redraw()
+        assert(planTitles() == ["Plan · 1/1 done"] && spinner() == nil)
+        let another = ChatPanel.Turn("Another task", attachments: [], shared: false, model: "test")
+        another.steps = [planned("pending", "Different")]
+        panel.turns.append(another)
+        redraw()
+        assert(planTitles() == ["Plan · 1/1 done", "Plan · 0/1 done"])
         local.finish()
         defaults.removeObject(forKey: "chatActionsExpanded")
         try hosts()
