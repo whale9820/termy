@@ -11,8 +11,9 @@ version = runpy.run_path("termy")["VERSION"]
 run = subprocess.check_call
 sdk = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-version"], text=True).strip()
 Path(".build").mkdir(exist_ok=True)
-checks = [f"Sources/Termy/{name}.swift" for name in ("Host", "Views", "HostFields", "Inspector", "AgentHarness", "Chat", "EffortCatalog", "Subscription", "ACP", "ChatSettingsView", "Updater")]
+checks = [f"Sources/Termy/{name}.swift" for name in ("Host", "Views", "HostFields", "Inspector", "AgentHarness", "Chat", "EffortCatalog", "Subscription", "ACP", "SkillInstaller", "ChatSettingsView", "Updater")]
 shutil.copy("Assets/ModelEfforts.json", ".build")
+shutil.copy("Assets/TermySkill.md", ".build")
 with ThreadPoolExecutor() as pool:
     checked = pool.submit(lambda: (run(["swiftc", *checks, "Tests/main.swift", "-o", ".build/check"]), run([".build/check"])))
     run(["swift", "build", "-c", "release", "-Xswiftc", "-Osize",

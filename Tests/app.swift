@@ -127,6 +127,24 @@ struct AppCheck {
         local.finish()
         defaults.removeObject(forKey: "chatActionsExpanded")
         try hosts()
+        let skillHome = FileManager.default.temporaryDirectory.appending(path: "termy-skill-ui-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: skillHome) }
+        try FileManager.default.createDirectory(at: skillHome, withIntermediateDirectories: true)
+        let skillInstaller = SkillInstaller(home: skillHome)
+        let firstTarget = SkillInstaller.targets[0]
+        try FileManager.default.createDirectory(at: firstTarget.skillDirectory(in: skillHome), withIntermediateDirectories: true)
+        try Data("stale".utf8).write(to: firstTarget.skillFile(in: skillHome))
+        let settings = ChatSettingsView(chat: false, skillInstaller: skillInstaller)
+        settings.showSkills()
+        precondition(!settings.skillPage.isHidden && settings.skillList.subviews.count == SkillInstaller.targets.count, "the skill page lists every target")
+        let firstButtons = settings.skillList.subviews[0].subviews.compactMap { $0 as? Button }
+        precondition(firstButtons.compactMap { $0.caption?.stringValue } == ["Update", "Uninstall"], "outdated targets offer Update and Uninstall")
+        firstButtons[0].run()
+        precondition(skillInstaller.status(for: firstTarget) == .installed, "clicking Update refreshes the skill file")
+        settings.installAllSkills.run()
+        precondition(SkillInstaller.targets.allSatisfy { skillInstaller.status(for: $0) == .installed } && !settings.installAllSkills.isEnabled, "Install all installs every folder")
+        settings.uninstallAllSkills.run()
+        precondition(SkillInstaller.targets.allSatisfy { skillInstaller.status(for: $0) == .notInstalled } && !settings.uninstallAllSkills.isEnabled, "Uninstall all clears every folder")
         let ssh = Session(destination: .ssh(Host(address: "example.org")), frame: .zero)
         let rejected = "Host key verification failed."
         precondition(ssh.failureReason(rejected) != nil && ssh.changedKey == nil)

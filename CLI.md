@@ -16,6 +16,8 @@ Keep that PATH entry in your shell profile if needed. Install tmux 3.2 or later 
 
 On macOS run `python3 build.py`, which installs Termy.app in Applications, then `make install-local`. The installed symlink points to this folder. Keep Termy.app in Applications for password storage and host changes. You can use the CLI with the GUI closed.
 
+To teach external AI coding agents (Claude Code, Codex, Cursor, Antigravity, Gemini CLI, OpenCode, GitHub Copilot, Windsurf, and the shared `~/.agents/skills` folder) to use `termy` by default whenever you mention Termy, open Settings → Termy Skill in the Mac app to install, update, or uninstall the bundled `termy` skill.
+
 For agentic chat in the Mac app, install and sign in to the provider CLI. Grok and Antigravity include ACP. For Codex and Claude, install Node.js with npm and run `make install-acp` in this folder. Termy finds the adapters on PATH or under `~/.local/share/termy/acp`. API connections need no adapters.
 
 ## Manage hosts

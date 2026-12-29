@@ -813,6 +813,74 @@ func updates() throws {
 }
 try updates()
 
+func skillInstallerChecks() throws {
+    let bundled = SkillInstaller.bundledContent
+    assert(bundled != nil)
+    let text = String(data: bundled!, encoding: .utf8)!
+    assert(text.contains("name: termy") && text.contains("termy exec") && text.contains("termy --json"))
+    let home = FileManager.default.temporaryDirectory.appending(path: "termy-skill-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: home) }
+    try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+    let installer = SkillInstaller(home: home)
+    let claude = SkillInstaller.targets.first { $0.id == "claude" }!
+    let codex = SkillInstaller.targets.first { $0.id == "codex" }!
+    assert(!installer.isDetected(claude) && installer.status(for: claude) == .notInstalled)
+    try FileManager.default.createDirectory(at: claude.rootDirectory(in: home), withIntermediateDirectories: true)
+    assert(installer.isDetected(claude))
+    try installer.install(to: claude)
+    assert(installer.status(for: claude) == .installed)
+    assert((try! Data(contentsOf: claude.skillFile(in: home))) == bundled)
+
+    try Data("old skill".utf8).write(to: claude.skillFile(in: home))
+    assert(installer.status(for: claude) == .outdated)
+    try installer.install(to: claude)
+    assert(installer.status(for: claude) == .installed)
+
+    let extra = claude.skillDirectory(in: home).appending(path: "notes.txt")
+    try Data("keep".utf8).write(to: extra)
+    try installer.uninstall(from: claude)
+    assert(installer.status(for: claude) == .notInstalled && FileManager.default.fileExists(atPath: extra.path))
+    try FileManager.default.removeItem(at: extra)
+    try installer.install(to: claude)
+    try installer.uninstall(from: claude)
+    assert(!FileManager.default.fileExists(atPath: claude.skillDirectory(in: home).path))
+    assert(FileManager.default.fileExists(atPath: claude.skillsDirectory(in: home).path))
+
+    let external = home.appending(path: "external-skill")
+    try FileManager.default.createDirectory(at: external, withIntermediateDirectories: true)
+    let externalFile = external.appending(path: "SKILL.md")
+    try Data("legacy".utf8).write(to: externalFile)
+    try FileManager.default.createDirectory(at: codex.skillsDirectory(in: home), withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: codex.skillDirectory(in: home), withDestinationURL: external)
+    assert(installer.status(for: codex) == .outdated)
+    try installer.install(to: codex)
+    assert(installer.status(for: codex) == .installed && (try! String(contentsOf: externalFile, encoding: .utf8)) == "legacy")
+    try installer.uninstall(from: codex)
+    try bundled!.write(to: externalFile)
+    try FileManager.default.createSymbolicLink(at: codex.skillDirectory(in: home), withDestinationURL: external)
+    assert(installer.status(for: codex) == .installed)
+    try installer.uninstall(from: codex)
+    assert(installer.status(for: codex) == .notInstalled && FileManager.default.fileExists(atPath: externalFile.path))
+
+    let broken = home.appending(path: "does-not-exist")
+    try FileManager.default.createSymbolicLink(at: codex.skillDirectory(in: home), withDestinationURL: broken)
+    assert(installer.status(for: codex) == .outdated)
+    try installer.uninstall(from: codex)
+    assert(installer.status(for: codex) == .notInstalled)
+
+    try Data("blocker".utf8).write(to: codex.skillDirectory(in: home))
+    assert((try? installer.install(to: codex)) == nil)
+    assert((try! String(contentsOf: codex.skillDirectory(in: home), encoding: .utf8)) == "blocker")
+    try FileManager.default.removeItem(at: codex.skillDirectory(in: home))
+
+    assert((try! installer.installAll()) == SkillInstaller.targets.count)
+    assert(SkillInstaller.targets.allSatisfy { installer.status(for: $0) == .installed })
+    assert((try! installer.installAll()) == 0)
+    assert((try! installer.uninstallAll()) == SkillInstaller.targets.count)
+    assert(SkillInstaller.targets.allSatisfy { installer.status(for: $0) == .notInstalled })
+}
+try skillInstallerChecks()
+
 NSApplication.shared.setActivationPolicy(.prohibited)
 let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 750), styleMask: .borderless, backing: .buffered, defer: false)
 let panel = Inspector(Host(), new: true)

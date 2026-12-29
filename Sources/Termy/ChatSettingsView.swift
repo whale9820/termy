@@ -31,6 +31,7 @@ private func settingLabel(_ title: String, _ size: CGFloat = 13, _ weight: NSFon
 
 final class ChatSettingsView: Surface, NSTextFieldDelegate {
     private let saved = ChatSettings.saved
+    private let skillInstaller: SkillInstaller
     private let sidebar = Surface(.panel)
     private let title = settingLabel("", 18, .semibold)
     private let apiPage = Surface()
@@ -42,6 +43,11 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
     private let rule = Surface(.line)
     private let codeify = Surface()
     private let generalPage = Surface()
+    let skillPage = Surface()
+    let skillList = Surface()
+    private lazy var skillScroll = scrolling(skillList)
+    private let skillSummary = settingLabel("", 12, .medium, .secondary)
+    private let skillFeedback = settingLabel("", 12, .regular, .secondary)
     private let zoomValue = settingLabel("", 13, .semibold)
     private let share = NSSwitch()
     private let separate = NSSwitch()
@@ -50,6 +56,9 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
     private var chatVisited = false
     private var chatSaved = false
     private lazy var generalRow = Button(radius: 6, hint: "General") { [weak self] in self?.showGeneral() }
+    private lazy var skillRow = Button(radius: 6, hint: "Termy Skill") { [weak self] in self?.showSkills() }
+    lazy var installAllSkills = Button("Install all", bg: .blueAccent, radius: 6, hint: "Install Termy skill in all folders") { [weak self] in self?.installAllSkillTargets() }
+    lazy var uninstallAllSkills = Button("Uninstall all", bg: .field, radius: 6, hint: "Uninstall Termy skill from all folders") { [weak self] in self?.uninstallAllSkillTargets() }
     private lazy var smaller = Button(icon: "minus", bg: .field, radius: 7, hint: "Zoom out") { [weak self] in self?.adjustZoom(-10) }
     private lazy var larger = Button(icon: "plus", bg: .field, radius: 7, hint: "Zoom in") { [weak self] in self?.adjustZoom(10) }
     private let url = input("https://example.com/v1")
@@ -90,10 +99,11 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         }
     }
 
-    init(chat: Bool) {
+    init(chat: Bool, skillInstaller: SkillInstaller = SkillInstaller()) {
+        self.skillInstaller = skillInstaller
         super.init(.canvas)
         let presets = ChatSettings.presets
-        let height = max(499, CGFloat(268 + presets.count * 33))
+        let height = max(532, CGFloat(301 + presets.count * 33))
         frame.size = NSSize(width: 578, height: height)
         put(sidebar, 0, 0, 162, height)
         put(Surface(.line), 162, 0, 1, height)
@@ -101,12 +111,15 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         sidebar.put(generalRow, 8, 46, 146, 31)
         generalRow.put(symbol("slider.horizontal.3", 13), 9, 0, 19, 31)
         generalRow.put(settingLabel("General", 13, .regular), 36, 6, 96, 20)
+        sidebar.put(skillRow, 8, 79, 146, 31)
+        skillRow.put(symbol("sparkles", 13), 9, 0, 19, 31)
+        skillRow.put(settingLabel("Termy Skill", 13, .regular), 36, 6, 96, 20)
         let subscriptions = presets.prefix { Subscription(rawValue: $0.url) != nil }.count
-        sidebar.put(settingLabel("Subscriptions", 11, .medium, .secondary), 17, 90, 130, 17)
-        sidebar.put(settingLabel("API providers", 11, .medium, .secondary), 17, CGFloat(122 + subscriptions * 33), 130, 17)
+        sidebar.put(settingLabel("Subscriptions", 11, .medium, .secondary), 17, 123, 130, 17)
+        sidebar.put(settingLabel("API providers", 11, .medium, .secondary), 17, CGFloat(155 + subscriptions * 33), 130, 17)
         let active = saved.map { selected in presets.firstIndex { $0.url == selected.baseURL } ?? presets.count - 1 }
         for (index, preset) in presets.enumerated() {
-            let y = 110 + index * 33 + (index >= subscriptions ? 32 : 0)
+            let y = 143 + index * 33 + (index >= subscriptions ? 32 : 0)
             let row = sidebar.put(Button(radius: 6, hint: preset.name) { [weak self] in self?.select(index) },
                                   8, CGFloat(y), 146, 31)
             if !preset.url.isEmpty,
@@ -131,6 +144,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         put(title, 184, 15, 372, 26)
         put(chatPage, 184, 52, 372, height - 110)
         put(generalPage, 184, 52, 372, height - 110)
+        put(skillPage, 184, 52, 372, height - 110)
         chatPage.put(apiPage, 0, 0, 372, 170)
         apiPage.put(settingLabel("Base URL", 13, .medium), 0, 4, 200, 19)
         apiPage.box(url, 0, 27, 372, "link")
@@ -199,6 +213,20 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         updates.setAccessibilityLabel("Check for updates")
         generalPage.put(updates, 334, 276, 38, 24)
 
+        let skillIntro = settingLabel("Install the Termy CLI skill so AI agents use the termy command by default when you mention Termy.", 12, .regular, .secondary)
+        skillIntro.lineBreakMode = .byWordWrapping
+        skillIntro.cell?.wraps = true
+        skillIntro.maximumNumberOfLines = 2
+        skillPage.put(skillIntro, 0, 2, 372, 34)
+        skillPage.put(skillSummary, 0, 50, 188, 18)
+        skillPage.put(installAllSkills, 194, 44, 84, 28)
+        skillPage.put(uninstallAllSkills, 284, 44, 88, 28)
+        installAllSkills.caption?.font = .systemFont(ofSize: 12, weight: .medium)
+        uninstallAllSkills.caption?.font = .systemFont(ofSize: 12, weight: .medium)
+        skillPage.put(Surface(.line), 0, 82, 372, 1)
+        skillPage.put(skillScroll, 0, 92, 372, height - 228)
+        skillPage.put(skillFeedback, 0, height - 130, 372, 18)
+
         put(Surface(.line), 163, height - 58, 415, 1)
         put(footerNote, 184, height - 37, 206, 18)
         let cancel = put(Button("Cancel", bg: .field, radius: 6) { [weak self] in self?.end(.cancel) }, 396, height - 44, 76, 30)
@@ -224,21 +252,175 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         return .provider(Subscription(rawValue: base) == nil ? base : "")
     }
 
+    private func highlightSidebar(_ selected: Button) {
+        for row in [generalRow, skillRow] + rows {
+            let active = row === selected
+            row.background = active ? .field : .clear
+            row.outline(active ? .blueAccent : .clear, 1)
+            row.setAccessibilitySelected(active)
+        }
+    }
+
     private func showGeneral() {
         window?.makeFirstResponder(nil)
         chatPage.isHidden = true
         generalPage.isHidden = false
+        skillPage.isHidden = true
         title.stringValue = "General"
         key.hideSecret()
         resetTest()
-        generalRow.background = .field
-        generalRow.outline(.blueAccent, 1)
-        generalRow.setAccessibilitySelected(true)
-        for row in rows {
-            row.background = .clear
-            row.outline(.clear, 1)
-            row.setAccessibilitySelected(false)
+        highlightSidebar(generalRow)
+    }
+
+    func showSkills() {
+        window?.makeFirstResponder(nil)
+        chatPage.isHidden = true
+        generalPage.isHidden = true
+        skillPage.isHidden = false
+        title.stringValue = "Termy Skill"
+        key.hideSecret()
+        resetTest()
+        highlightSidebar(skillRow)
+        skillFeedback.stringValue = ""
+        skillFeedback.toolTip = nil
+        renderSkills()
+    }
+
+    private func showSkillFeedback(_ message: String, error: Bool = false) {
+        skillFeedback.stringValue = message
+        skillFeedback.toolTip = message.isEmpty ? nil : message
+        skillFeedback.textColor = error ? .systemOrange : .secondary
+    }
+
+    private func installSkillTarget(_ target: SkillTarget) {
+        let updating = skillInstaller.status(for: target) == .outdated
+        do {
+            try skillInstaller.install(to: target)
+            renderSkills()
+            showSkillFeedback("\(updating ? "Updated" : "Installed") in \(target.name).")
+        } catch {
+            renderSkills()
+            showSkillFeedback(error.localizedDescription, error: true)
         }
+    }
+
+    private func uninstallSkillTarget(_ target: SkillTarget) {
+        do {
+            try skillInstaller.uninstall(from: target)
+            renderSkills()
+            showSkillFeedback("Uninstalled from \(target.name).")
+        } catch {
+            renderSkills()
+            showSkillFeedback(error.localizedDescription, error: true)
+        }
+    }
+
+    private func installAllSkillTargets() {
+        do {
+            let changed = try skillInstaller.installAll()
+            renderSkills()
+            let total = skillInstaller.targets.count
+            showSkillFeedback(changed == 0 ? "All \(total) folders are up to date." : "Installed in all \(total) folders.")
+        } catch {
+            renderSkills()
+            showSkillFeedback(error.localizedDescription, error: true)
+        }
+    }
+
+    private func uninstallAllSkillTargets() {
+        do {
+            let removed = try skillInstaller.uninstallAll()
+            renderSkills()
+            showSkillFeedback(removed == 0 ? "Not installed in any folder." : "Uninstalled from \(removed) folder\(removed == 1 ? "" : "s").")
+        } catch {
+            renderSkills()
+            showSkillFeedback(error.localizedDescription, error: true)
+        }
+    }
+
+    func renderSkills() {
+        let origin = skillScroll.contentView.bounds.origin
+        let targets = skillInstaller.targets
+        let statuses = targets.map { skillInstaller.status(for: $0) }
+        let installed = statuses.filter { $0 == .installed }.count
+        let outdated = statuses.filter { $0 == .outdated }.count
+        let present = installed + outdated
+        let total = targets.count
+        if present == 0 {
+            skillSummary.stringValue = "Not installed"
+        } else if outdated > 0 {
+            skillSummary.stringValue = "\(present) of \(total) installed · \(outdated) update\(outdated == 1 ? "" : "s")"
+        } else {
+            skillSummary.stringValue = "Installed in \(installed) of \(total) folders"
+        }
+        let bulkTitle = present == total && outdated > 0 ? "Update all" : "Install all"
+        installAllSkills.caption?.stringValue = bulkTitle
+        installAllSkills.needsLayout = true
+        installAllSkills.setAccessibilityLabel(bulkTitle)
+        installAllSkills.isEnabled = installed < total
+        installAllSkills.alphaValue = installAllSkills.isEnabled ? 1 : 0.4
+        uninstallAllSkills.isEnabled = present > 0
+        uninstallAllSkills.alphaValue = uninstallAllSkills.isEnabled ? 1 : 0.4
+
+        skillList.subviews = []
+        let contentHeight = max(skillScroll.bounds.height, CGFloat(targets.count) * 52 - 6)
+        skillList.frame.size = NSSize(width: 372, height: contentHeight)
+        for (index, target) in targets.enumerated() {
+            let state = statuses[index]
+            let detected = skillInstaller.isDetected(target)
+            let row = skillList.put(Surface(.panel, 8), 0, CGFloat(index) * 52, 372, 46)
+            row.toolTip = target.skillFile(in: skillInstaller.home).path
+            let icon: NSImageView
+            switch state {
+            case .installed:
+                icon = symbol("checkmark.circle.fill", 13, .systemGreen)
+            case .outdated:
+                icon = symbol("arrow.triangle.2.circlepath.circle.fill", 13, .systemOrange)
+            case .notInstalled:
+                icon = symbol("folder", 13, .secondary)
+                icon.alphaValue = detected ? 1 : 0.45
+            }
+            row.put(icon, 11, 15, 16, 16)
+            let textWidth: CGFloat = state == .outdated ? 174 : 244
+            row.put(settingLabel(target.name, 13, .medium, .ink), 34, 7, textWidth, 18)
+            let detail: String
+            let detailColor: NSColor
+            switch state {
+            case .installed:
+                detail = "\(target.displayPath) · Installed"
+                detailColor = .secondary
+            case .outdated:
+                detail = "\(target.displayPath) · Update available"
+                detailColor = .systemOrange
+            case .notInstalled:
+                detail = detected ? "\(target.displayPath) · Detected" : target.displayPath
+                detailColor = .secondary
+            }
+            row.put(settingLabel(detail, 11, .regular, detailColor), 34, 25, textWidth, 15)
+            switch state {
+            case .notInstalled:
+                let action = row.put(Button("Install", bg: .field, radius: 6, hint: "Install Termy skill in \(target.name)") { [weak self] in
+                    self?.installSkillTarget(target)
+                }, 286, 10, 74, 26)
+                action.caption?.font = .systemFont(ofSize: 12, weight: .medium)
+            case .installed:
+                let action = row.put(Button("Uninstall", bg: .field, radius: 6, hint: "Uninstall Termy skill from \(target.name)") { [weak self] in
+                    self?.uninstallSkillTarget(target)
+                }, 286, 10, 74, 26)
+                action.caption?.font = .systemFont(ofSize: 12, weight: .medium)
+            case .outdated:
+                let update = row.put(Button("Update", bg: .blueAccent, radius: 6, hint: "Update Termy skill in \(target.name)") { [weak self] in
+                    self?.installSkillTarget(target)
+                }, 216, 10, 64, 26)
+                let remove = row.put(Button("Uninstall", bg: .field, radius: 6, hint: "Uninstall Termy skill from \(target.name)") { [weak self] in
+                    self?.uninstallSkillTarget(target)
+                }, 286, 10, 74, 26)
+                update.caption?.font = .systemFont(ofSize: 12, weight: .medium)
+                remove.caption?.font = .systemFont(ofSize: 12, weight: .medium)
+            }
+        }
+        skillScroll.contentView.scroll(to: origin)
+        skillScroll.reflectScrolledClipView(skillScroll.contentView)
     }
 
     private func adjustZoom(_ delta: Int) {
@@ -261,6 +443,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         chatVisited = true
         chatPage.isHidden = false
         generalPage.isHidden = true
+        skillPage.isHidden = true
         subscription = Subscription(rawValue: preset.url)
         apiPage.isHidden = subscription != nil
         cliPage.isHidden = subscription == nil
@@ -268,9 +451,6 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
             signIn.stringValue = "Uses your \(subscription.title) sign-in on this Mac."
             loginCommand.stringValue = subscription.login
         }
-        generalRow.background = .clear
-        generalRow.outline(.clear, 1)
-        generalRow.setAccessibilitySelected(false)
         let next = preset.url.isEmpty ? customURL : preset.url
         if subscription != nil {
             url.stringValue = ""
@@ -304,11 +484,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         test.caption?.stringValue = action
         test.needsLayout = true
         test.setAccessibilityLabel(action)
-        for (i, row) in rows.enumerated() {
-            row.background = i == index ? .field : .clear
-            row.outline(i == index ? .blueAccent : .clear, 1)
-            row.setAccessibilitySelected(i == index)
-        }
+        highlightSidebar(rows[index])
         footerNote.stringValue = saved != nil && current.baseURL != saved?.baseURL
             ? "Saving clears chats in all tabs." : ""
         if subscription == nil { updateKey() }
@@ -431,7 +607,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
             Preferences.checkUpdates = updates.state == .on
             end(.OK)
         } catch {
-            if !generalPage.isHidden { select(ChatSettings.presets.firstIndex { $0.url == draft.baseURL } ?? ChatSettings.presets.count - 1) }
+            if chatPage.isHidden { select(ChatSettings.presets.firstIndex { $0.url == draft.baseURL } ?? ChatSettings.presets.count - 1) }
             showStatus(error.localizedDescription, success: false)
         }
     }

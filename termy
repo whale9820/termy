@@ -14,7 +14,7 @@ import unicodedata
 import uuid
 import warnings
 
-VERSION = "1.28.2"
+VERSION = "1.29.0"
 MAC = sys.platform == "darwin"
 SCRIPT = Path(__file__).resolve()
 APP = Path("/Applications/Termy.app/Contents/MacOS/Termy")
