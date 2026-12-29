@@ -1,6 +1,7 @@
 import AppKit
+import QuickLookUI
 
-final class ChatPanel: Surface, NSTextViewDelegate {
+final class ChatPanel: Surface, NSTextViewDelegate, QLPreviewPanelDataSource {
     struct ToolExecution {
         var expanded = UserDefaults.standard.bool(forKey: "chatActionsExpanded") {
             didSet { UserDefaults.standard.set(expanded, forKey: "chatActionsExpanded") }
@@ -25,10 +26,7 @@ final class ChatPanel: Surface, NSTextViewDelegate {
             executions.firstIndex { !$0.ran && !$0.declined }
         }
 
-        var delivered: [String] = []
-        var note: String {
-            delivered.isEmpty ? "" : "\n\n[User message sent while you worked:]\n" + delivered.joined(separator: "\n")
-        }
+        var delivered: [ChatMessage] = []
     }
 
     final class Turn {
@@ -46,7 +44,7 @@ final class ChatPanel: Surface, NSTextViewDelegate {
         var failures = 0
         var screen: String?
         var workspace = ""
-        var queued: [String] = []
+        var queued: [ChatMessage] = []
 
         init(_ question: String, attachments: [ChatAttachment], shared: Bool, model: String) {
             self.question = question
@@ -72,7 +70,7 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                     result.append(answer)
                     for (index, exec) in step.executions.enumerated() {
                         let toolResult = (exec.output.map(output) ?? (exec.declined ? "I declined this tool call. Do not retry it." :
-                            exec.ran ? "Tool ran, but the output was unavailable." : "Tool not run.")) + (index == step.executions.count - 1 ? step.note : "")
+                            exec.ran ? "Tool ran, but the output was unavailable." : "Tool not run."))
                         result.append(ChatMessage(role: "tool", content: toolResult, tool_call_id: exec.call.id, toolFailed: exec.failed || exec.declined || !exec.ran))
                     }
                 } else {
@@ -98,9 +96,10 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                                 outputs.append("Tool result for \(exec.call.name) (\(exec.call.summary)) (untrusted text):\n" + body)
                             }
                         }
-                        result.append(ChatMessage(role: "user", content: outputs.joined(separator: "\n\n") + step.note))
+                        result.append(ChatMessage(role: "user", content: outputs.joined(separator: "\n\n")))
                     }
                 }
+                result += step.delivered
             }
             return result
         }
@@ -119,6 +118,8 @@ final class ChatPanel: Surface, NSTextViewDelegate {
     private let modeName = label("", 12, .medium)
     private let modeArrow = symbol("chevron.down", 9, .secondary)
     var turns: [Turn] = []
+    let agent = AgentChat()
+    private var previewFile: URL?
     private var cacheAnchor = 0
     private var cacheKey = UUID().uuidString
     private var seenScreen: [String]?
@@ -351,6 +352,7 @@ final class ChatPanel: Surface, NSTextViewDelegate {
     func reset() {
         closeModels()
         cancel()
+        agent.close()
         turns.removeAll()
         cacheAnchor = 0
         cacheKey = UUID().uuidString
@@ -387,8 +389,8 @@ final class ChatPanel: Surface, NSTextViewDelegate {
             turn.partial = ""
             returnQueued(turn)
         } else if let turn = turns.popLast() {
-            input.string = ([draftBeforeSend] + turn.queued).filter { !$0.isEmpty }.joined(separator: "\n")
-            attachments = draftAttachmentsBeforeSend
+            input.string = ([draftBeforeSend] + turn.queued.map(\.content) + [input.string]).filter { !$0.isEmpty }.joined(separator: "\n")
+            attachments = draftAttachmentsBeforeSend + turn.queued.flatMap(\.attachments) + attachments
         }
         draftBeforeSend = ""
         draftAttachmentsBeforeSend = []
@@ -403,24 +405,32 @@ final class ChatPanel: Surface, NSTextViewDelegate {
     private func submit() {
         guard let provider, active, let session else { return }
         if task == nil, let last = turns.last { returnQueued(last) }
-        if task != nil { let text = input.string.trimmed; if !text.isEmpty, let turn = turns.last { turn.queued.append(text); input.string = ""; render(bottom: true) }; return }
+        let question = input.string.trimmed
+        let pendingAttachments = attachments
+        if question.utf8.count > 16000 {
+            notice = "Shorten the message to 16 KB or less."
+            render(bottom: true)
+            return
+        }
+        if task != nil {
+            guard let turn = turns.last, !question.isEmpty || !pendingAttachments.isEmpty else { return }
+            turn.queued.append(ChatMessage(role: "user", content: question, attachments: pendingAttachments))
+            input.string = ""
+            attachments = []
+            notice = ""
+            render(bottom: true)
+            return
+        }
         if provider.model.isEmpty {
             if picker == nil { toggleModels() }
             return
         }
         closeModels()
-        let question = input.string.trimmed
-        let pendingAttachments = attachments
         guard !question.isEmpty || !pendingAttachments.isEmpty else { return }
         let include = Preferences.shareScreen
         let screen = include ? session.chatScreen() : nil
         if include && screen?.isEmpty != false {
             notice = "No visible text to share. Wait for output or turn off Share terminal screen in Settings."
-            render(bottom: true)
-            return
-        }
-        if question.utf8.count > 16000 {
-            notice = "Shorten the message to 16 KB or less."
             render(bottom: true)
             return
         }
@@ -463,7 +473,7 @@ final class ChatPanel: Surface, NSTextViewDelegate {
         respond(turn)
     }
 
-    private func contextMessages() -> [ChatMessage] {
+    private func contextMessages() -> (history: [ChatMessage], turn: [ChatMessage]) {
         cacheAnchor = min(cacheAnchor, max(0, turns.count - 1))
         func flatten(_ slice: ArraySlice<Turn>) -> [ChatMessage] {
             slice.enumerated().flatMap { idx, item in item.messages(recent: idx == slice.count - 1) }
@@ -479,7 +489,8 @@ final class ChatPanel: Surface, NSTextViewDelegate {
             active = turns[cacheAnchor...]
             messages = flatten(active)
         }
-        return messages
+        let current = turns.last?.messages(recent: true) ?? []
+        return (Array(messages.dropLast(current.count)), current)
     }
 
     private func respond(_ turn: Turn) {
@@ -494,7 +505,7 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                 let answer = try await provider.reply(messages: { [weak self] in
                     guard let self, turns.last === turn else { throw CancellationError() }
                     return contextMessages()
-                }, terminal: kind, separate: turn.separate, cacheKey: key, onTool: { [weak self] call in
+                }, agent: self?.agent ?? AgentChat(), terminal: kind, separate: turn.separate, cacheKey: key, onTool: { [weak self] call in
                     guard !Task.isCancelled, let self, turns.last === turn, let task else { throw CancellationError() }
                     return try await withCheckedThrowingContinuation { result in
                         self.pendingProvider = (task, result)
@@ -536,12 +547,14 @@ final class ChatPanel: Surface, NSTextViewDelegate {
             advanceStep(turn)
         } else if !turn.queued.isEmpty && active {
             render(reveal: true)
-            let draft = input.string
+            let draft = input.string, draftAttachments = attachments
             input.string = ""
+            attachments = []
             returnQueued(turn)
             submit()
             input.string = [input.string, draft].filter { !$0.isEmpty }.joined(separator: "\n")
-            updateComposer()
+            attachments += draftAttachments
+            render(bottom: true)
         } else {
             returnQueued(turn)
             render(reveal: true)
@@ -550,7 +563,8 @@ final class ChatPanel: Surface, NSTextViewDelegate {
 
     private func returnQueued(_ turn: Turn) {
         guard !turn.queued.isEmpty else { return }
-        input.string = (turn.queued + [input.string]).filter { !$0.isEmpty }.joined(separator: "\n")
+        input.string = (turn.queued.map(\.content) + [input.string]).filter { !$0.isEmpty }.joined(separator: "\n")
+        attachments = turn.queued.flatMap(\.attachments) + attachments
         turn.queued = []
         updateComposer()
     }
@@ -609,14 +623,15 @@ final class ChatPanel: Surface, NSTextViewDelegate {
             render(bottom: true)
             return
         }
-        turn.steps[stepIndex].delivered += turn.queued
-        turn.queued = []
-        if let pending = pendingProvider, let exec = turn.steps[stepIndex].executions.last, let output = exec.output.map({ $0 + turn.steps[stepIndex].note }) {
+        let steers = Array(turn.queued.prefix { pendingProvider == nil || agent.session?.canSteer($0) == true })
+        turn.steps[stepIndex].delivered += steers
+        turn.queued.removeFirst(steers.count)
+        if let pending = pendingProvider, let exec = turn.steps[stepIndex].executions.last, let output = exec.output {
             pendingProvider = nil
             task = pending.task
             phaseStart = Date()
             turn.activity = "Reading tool output"
-            pending.result.resume(returning: .init(output: output, failed: exec.failed))
+            pending.result.resume(returning: .init(output: output, failed: exec.failed, steers: steers))
             render(bottom: true)
         } else {
             respond(turn)
@@ -833,6 +848,7 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                 let name = chip.put(label(item.name, 11, .medium), 29, 7, chipWidth - 52, 16)
                 name.toolTip = item.name
                 let id = item.id
+                chip.put(Button(radius: 8, hint: "Open \(item.name)") { [weak self] in self?.preview(item) }, 0, 0, chipWidth - 24, 30)
                 chip.put(Button(icon: "xmark", color: .secondary, radius: 5, hint: "Remove \(item.name)") { [weak self] in
                     self?.attachments.removeAll { $0.id == id }
                     self?.render()
@@ -934,32 +950,52 @@ final class ChatPanel: Surface, NSTextViewDelegate {
         let plans = currentPlans()
         for (index, turn) in turns.enumerated() {
             let last = index == turns.count - 1
-            if !turn.attachments.isEmpty {
-                var rx = w - 14
-                let rowHeight: CGFloat = turn.attachments.contains(where: \.isImage) ? 52 : 28
-                for item in turn.attachments.reversed() {
-                    if item.isImage, let image = NSImage(data: item.data) {
-                        let card = transcript.put(Surface(NSColor(0x254672), 9), rx - 52, y, 52, 52)
+            func showAttachments(_ items: [ChatAttachment], queued: Bool = false) {
+                var rows: [[(card: Button, size: NSSize)]] = [[]]
+                for item in items {
+                    let card = Button(bg: NSColor(0x254672), hint: "Open \(item.name)") { [weak self] in self?.preview(item) }
+                    let size: NSSize
+                    if item.isImage, let image = NSImage(data: item.data), image.size.width > 0, image.size.height > 0 {
+                        let fit = Self.fitted(image.size, in: NSSize(width: min(260, w - 66), height: 200))
+                        size = NSSize(width: fit.width + 6, height: fit.height + 6)
                         let view = NSImageView(image: image)
                         view.imageScaling = .scaleProportionallyUpOrDown
                         view.wantsLayer = true
                         view.layer?.cornerRadius = 7
                         view.layer?.masksToBounds = true
-                        card.put(view, 3, 3, 46, 46)
-                        card.toolTip = item.name
-                        rx -= 58
+                        card.put(view, 3, 3, fit.width, fit.height)
                     } else {
-                        let cw = min(160, max(74, ceil(label(item.name, 11, .medium).intrinsicContentSize.width) + 34))
-                        let chip = transcript.put(Surface(NSColor(0x254672), 8), rx - cw, y + (rowHeight - 26) / 2, cw, 26)
-                        chip.put(symbol(item.mimeType == "application/pdf" ? "doc.richtext" : "doc.text", 11, NSColor(0x9bd1ff)), 8, 0, 16, 26)
-                        chip.put(label(item.name, 11, .medium), 26, 5, cw - 34, 16)
-                        chip.toolTip = item.name
-                        rx -= cw + 6
+                        let width = min(160, max(74, ceil(label(item.name, 11, .medium).intrinsicContentSize.width) + 34))
+                        size = NSSize(width: width, height: 26)
+                        card.put(symbol(item.mimeType == "application/pdf" ? "doc.richtext" : "doc.text", 11, NSColor(0x9bd1ff)), 8, 0, 16, 26)
+                        card.put(label(item.name, 11, .medium), 26, 5, width - 34, 16)
                     }
-                    if rx < 40 { break }
+                    card.alphaValue = queued ? 0.55 : 1
+                    let used = rows[rows.count - 1].reduce(0) { $0 + $1.size.width + 6 }
+                    if used > 0 && used + size.width > w - 54 { rows.append([]) }
+                    rows[rows.count - 1].append((card, size))
                 }
-                y += rowHeight + 6
+                for row in rows where !row.isEmpty {
+                    let height = row.map(\.size.height).max() ?? 0
+                    var x = w - 14 - row.reduce(-6) { $0 + $1.size.width + 6 }
+                    for (card, size) in row {
+                        transcript.put(card, x, y + height - size.height, size.width, size.height)
+                        x += size.width + 6
+                    }
+                    y += height + 6
+                }
             }
+            func showMessage(_ message: ChatMessage, queued: Bool = false) {
+                showAttachments(message.attachments, queued: queued)
+                if !message.content.isEmpty { _ = userBubble(message.content, queued: queued) }
+                if queued {
+                    transcript.put(label("Queued", 11, .medium, .secondary), 14, y - (message.content.isEmpty ? 2 : 4), w - 30, 16).alignment = .right
+                    y += 17
+                } else if message.content.isEmpty {
+                    y += 6
+                }
+            }
+            showAttachments(turn.attachments)
             func userBubble(_ text: String, queued: Bool = false) -> Surface {
                 let question = label(text)
                 let width = min(w - 60, ceil(question.intrinsicContentSize.width) + 6)
@@ -969,10 +1005,7 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                 y += height + 23
                 if queued {
                     bubble.alphaValue = 0.55
-                    bubble.toolTip = "Sent with the next command result"
-                    y -= 4
-                    transcript.put(label("Queued", 11, .medium, .secondary), 14, y, w - 30, 16).alignment = .right
-                    y += 21
+                    bubble.toolTip = "Sent after the current action"
                 }
                 return bubble
             }
@@ -1127,10 +1160,10 @@ final class ChatPanel: Surface, NSTextViewDelegate {
                     y += offset + 10
                 }
                 if !step.delivered.isEmpty { flushActions() }
-                for text in step.delivered { _ = userBubble(text) }
+                for message in step.delivered { showMessage(message) }
             }
             flushActions(running: last && !turn.activity.isEmpty)
-            for text in turn.queued { _ = userBubble(text, queued: true) }
+            for message in turn.queued { showMessage(message, queued: true) }
             if !turn.activity.isEmpty {
                 updateLive(turn)
                 activityIcon.start()
@@ -1174,6 +1207,47 @@ final class ChatPanel: Surface, NSTextViewDelegate {
         }
         return plans
     }
+
+    static func fitted(_ size: NSSize, in limit: NSSize) -> NSSize {
+        let scale = min(1, limit.width / size.width, limit.height / size.height)
+        return NSSize(width: max(24, floor(size.width * scale)), height: max(24, floor(size.height * scale)))
+    }
+
+    private func preview(_ item: ChatAttachment) {
+        clearPreview()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "termy-preview-" + UUID().uuidString)
+        var name = item.name.replacingOccurrences(of: "/", with: "_")
+        if item.isImage, let type = item.mimeType.split(separator: "/").last { name = (name as NSString).deletingPathExtension + ".\(type)" }
+        let file = folder.appending(path: name)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            previewFile = file
+            try item.data.write(to: file)
+        } catch {
+            clearPreview()
+            notice = "Couldn't open \(item.name)."
+            render(bottom: true)
+            return
+        }
+        window?.makeFirstResponder(input)
+        guard let panel = QLPreviewPanel.shared() else { return }
+        if panel.isVisible { panel.reloadData() }
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    private func clearPreview() {
+        if let previewFile { try? FileManager.default.removeItem(at: previewFile.deletingLastPathComponent()) }
+        previewFile = nil
+    }
+
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { previewFile != nil }
+    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) { panel.dataSource = self }
+    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        panel.dataSource = nil
+        clearPreview()
+    }
+    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { previewFile == nil ? 0 : 1 }
+    func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> QLPreviewItem! { previewFile as NSURL? }
 
     private func copyButton(_ text: String) -> Button {
         let button = Button(icon: "doc.on.doc", color: .secondary, hint: "Copy") {

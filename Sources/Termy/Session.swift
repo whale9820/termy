@@ -190,6 +190,7 @@ final class Session: TerminalViewDelegate {
         if let pid = terminal.process?.shellPid, pid > 0 { kill(pid, SIGHUP) }
         pendingRestart = false
         chat?.cancel()
+        chat?.agent.close()
         stopMonitor()
         terminal.setProcessOutputHandler(nil)
         update = nil
@@ -203,7 +204,7 @@ final class Session: TerminalViewDelegate {
             session.terminal.terminate()
         }
         let pids = running.union(children(of: getpid()))
-        wait(seconds: 3) { pids.contains(where: isRunning) }
+        wait(seconds: 3) { pids.contains(where: isRunning) || AgentSession.cleanup.wait(timeout: .now()) == .timedOut }
         for pid in children(of: getpid()) { kill(pid, SIGKILL) }
         for path in controlPaths where FileManager.default.fileExists(atPath: path) {
             let process = Process()

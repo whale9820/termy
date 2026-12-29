@@ -1,13 +1,15 @@
 import Foundation
 import Darwin
 
-private final class ToolSocket {
+final class ToolSocket {
     let directory: URL
     let path: String
+    private let separate: Bool
     private let listener: Int32
     private var peers: [(fd: Int32, buffer: Data)] = []
 
-    init() throws {
+    init(separate: Bool) throws {
+        self.separate = separate
         let root = URL(fileURLWithPath: "/private/tmp/termy-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         directory = root
@@ -38,7 +40,7 @@ private final class ToolSocket {
         ["name": "termy", "command": "/usr/bin/nc", "args": ["-U", path], "env": []]
     }
 
-    func poll(active: Bool, text: String, onTool: Subscription.ToolHandler) async throws -> (handled: Bool, called: Bool) {
+    func poll(active: Bool, text: String, onTool: Subscription.ToolHandler) async throws -> Bool {
         while true {
             let client = accept(listener, nil, nil)
             if client < 0 && (errno == EAGAIN || errno == EINTR) { break }
@@ -75,7 +77,7 @@ private final class ToolSocket {
                       let id = message["id"], id is String || id is Int else { continue }
                 let calling = message["method"] as? String == "tools/call"
                 guard !calling || active else { throw Issue("Unexpected tool request outside the active turn.") }
-                let result = try await Subscription.mcpResult(message, requestID: String(describing: id), text: text, onTool: onTool)
+                let result = try await Subscription.mcpResult(message, requestID: String(describing: id), text: text, separate: separate, onTool: onTool)
                 var response: ACP.Object = ["id": id]
                 if let result { response["result"] = result }
                 else { response["error"] = ["code": -32601, "message": "Method not found"] }
@@ -91,7 +93,7 @@ private final class ToolSocket {
                     guard count > 0 else { throw Issue("Could not return the tool result.") }
                     data.removeFirst(count)
                 }
-                if calling { return (true, true) }
+                if calling { return true }
             }
             if closed {
                 close(peers[index].fd)
@@ -100,7 +102,7 @@ private final class ToolSocket {
                 index += 1
             }
         }
-        return (handled, false)
+        return handled
     }
 }
 
@@ -190,7 +192,7 @@ struct ACP {
     static func failure(_ error: Object, provider: Subscription) -> Error {
         let message = error["message"] as? String ?? "ACP request failed."
         let lower = message.lowercased()
-        if error["code"] as? Int == -32000 || ["not logged into", "not signed in", "not authenticated", "authentication required"].contains(where: lower.contains) {
+        if error["code"] as? Int == -32000 || ["not logged in", "/login", "not signed in", "not authenticated", "authentication required"].contains(where: lower.contains) {
             return Issue("Run \(provider.login) in Terminal and sign in with your subscription.")
         }
         if ["429", "500", "502", "503", "504", "timeout", "timed out", "rate limit", "overloaded",
@@ -198,171 +200,5 @@ struct ACP {
             return Retryable(errorDescription: "\(provider.title) is temporarily unavailable.", after: nil)
         }
         return Issue("\(provider.title): \(message.prefix(300))")
-    }
-}
-
-extension Subscription {
-    func acpReply(_ command: String, instruction: String, prompt: String, media: [ChatAttachment], model: String, effort: String?,
-                  loginCheck: Task<Void, Error>, onTool: ToolHandler, progress: @MainActor (String, Bool) -> Void) async throws -> ChatMessage {
-        defer { loginCheck.cancel() }
-        let socket = try ToolSocket()
-        let cwd = socket.directory.appending(path: "workspace")
-        try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: false)
-        let args: [String]
-        let promptText: String
-        switch self {
-        case .grok:
-            args = ["agent", "--no-leader", "--model", model] + (effort.map { ["--reasoning-effort", $0] } ?? []) + ["stdio"]
-            promptText = instruction + "\n\n" + prompt
-        case .antigravity:
-            let geminiDir = socket.directory.appending(path: "gemini")
-            try FileManager.default.createDirectory(at: geminiDir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-            let agents = cwd.appending(path: ".agents/agents/termy")
-            try FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
-            let agent = "---\nname: termy\ndescription: Termy terminal chat assistant.\nmainAgent: true\ntools: []\n---\n" + instruction + "\n"
-            try Data(agent.utf8).write(to: agents.appending(path: "agent.md"), options: .atomic)
-            args = ["acp", "--disable-telemetry", "--include-default-customizations=false", "--gemini-dir", geminiDir.path, "--agent", "termy"]
-            promptText = prompt
-        case .codex, .claude:
-            args = []
-            promptText = instruction + "\n\n" + prompt
-        }
-        var blocks: [ACP.Object] = [["type": "text", "text": promptText]]
-        for item in media {
-            if item.isImage {
-                blocks.append(["type": "image", "mimeType": item.mimeType, "data": item.data.base64EncodedString()])
-            } else {
-                blocks.append(["type": "resource", "resource": ["uri": "termy://attachment/\(item.id)", "mimeType": item.mimeType,
-                                                                "blob": item.data.base64EncodedString()]])
-            }
-        }
-        let initial = try ACP.request(1, "initialize", ["protocolVersion": 1, "clientCapabilities": [:],
-            "clientInfo": ["name": "termy", "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1"]])
-        var text = ""
-        var last = Date.distantPast
-        var sessionID = ""
-        var options: [(String, ACP.Object)] = []
-        var appliedConfigs = Set<String>()
-        var pending = 1
-        var prompting = false
-        var closeDeadline: ContinuousClock.Instant?
-        var toolIDs = Set<String>()
-        var canDelete = false
-        var canClose = false
-        defer {
-            if self == .grok, UUID(uuidString: sessionID) != nil {
-                Task.detached { _ = try? await self.run(["sessions", "delete", sessionID], timeout: 10) }
-            }
-        }
-        _ = try await run(args, input: initial, timeout: 120, streaming: true, interactive: true, directory: cwd,
-                          acpCommand: command, pollTools: {
-            if let closeDeadline { return .now >= closeDeadline ? .stop : .next }
-            let polled = try await socket.poll(active: prompting, text: text, onTool: onTool)
-            if polled.called {
-                text = ""
-                return .continued
-            }
-            return polled.handled ? .continued : .next
-        }) { line, writer in
-            guard let event = try? JSONSerialization.jsonObject(with: line) as? ACP.Object else { return .next }
-            if closeDeadline != nil { return event["id"] as? Int == pending ? .stop : .next }
-            if let method = event["method"] as? String {
-                let params = event["params"] as? ACP.Object ?? [:]
-                if let id = event["id"] {
-                    let response: ACP.Object
-                    if prompting, method == "session/request_permission", params["sessionId"] as? String == sessionID {
-                        response = ["id": id, "result": ACP.permission(params, pending: toolIDs)]
-                    } else {
-                        response = ["id": id, "error": ["code": -32601, "message": "Use Termy MCP tools."]]
-                    }
-                    try writer.write(contentsOf: ACP.line(response))
-                } else if method == "session/update", params["sessionId"] as? String == sessionID,
-                          let update = params["update"] as? ACP.Object {
-                    let kind = update["sessionUpdate"] as? String
-                    if let id = update["toolCallId"] as? String {
-                        if kind == "tool_call", ACP.termyTool(update) {
-                            toolIDs.insert(id)
-                            if prompting {
-                                await progress(text, true)
-                                last = Date()
-                            }
-                        }
-                        if ["completed", "failed"].contains(update["status"] as? String ?? "") { toolIDs.remove(id) }
-                        if update["title"] as? String == "mcp__termy__startup", update["status"] as? String == "failed" {
-                            throw Issue("The ACP agent could not connect to Termy tools.")
-                        }
-                    }
-                    guard prompting, kind == "agent_message_chunk",
-                          let content = update["content"] as? ACP.Object, let chunk = content["text"] as? String else { return .next }
-                    text += chunk
-                    guard text.utf8.count <= 64000 else { throw Issue("Reply too large. Ask for a shorter answer.") }
-                    if Date().timeIntervalSince(last) >= 0.075 {
-                        await progress(text, false)
-                        last = Date()
-                    }
-                }
-                return .next
-            }
-            guard event["id"] as? Int == pending else { return .next }
-            if let error = event["error"] as? ACP.Object {
-                throw ACP.failure(error, provider: self)
-            }
-            let result = event["result"] as? ACP.Object ?? [:]
-            if pending == 1 {
-                guard result["protocolVersion"] as? Int == 1 else { throw Issue("Unsupported ACP version from \(title).") }
-                let caps = (result["agentCapabilities"] as? ACP.Object)?["sessionCapabilities"] as? ACP.Object
-                canDelete = caps?["delete"] != nil && self == .codex
-                canClose = caps?["close"] != nil
-                let methods = result["authMethods"] as? [ACP.Object] ?? []
-                if self == .grok && methods.contains(where: { $0["id"] as? String == "cached_token" }) {
-                    pending = 2
-                    try writer.write(contentsOf: ACP.request(pending, "authenticate", ["methodId": "cached_token", "_meta": ["headless": true]]))
-                    return .next
-                }
-            }
-            if pending <= 2 {
-                var params: ACP.Object = ["cwd": cwd.path, "mcpServers": [socket.server]]
-                if self == .grok { params["_meta"] = ["yoloMode": false, "autoMode": false] }
-                if self == .claude {
-                    var settings: ACP.Object = ["model": model, "tools": [], "allowedTools": ["mcp__termy"], "settingSources": [],
-                                                "strictMcpConfig": true, "persistSession": false, "promptSuggestions": false]
-                    settings["effort"] = effort
-                    params["_meta"] = ["claudeCode": ["options": settings]]
-                }
-                pending = 3
-                try writer.write(contentsOf: ACP.request(pending, "session/new", params))
-                return .next
-            }
-            if pending == 3 {
-                guard let id = result["sessionId"] as? String, !id.isEmpty else { throw Issue("Could not start the ACP session.") }
-                sessionID = id
-                options = ACP.configuration(result, model: model, effort: effort, provider: self, applied: appliedConfigs)
-            } else if !prompting, result["configOptions"] != nil {
-                options = ACP.configuration(result, model: model, effort: effort, provider: self, applied: appliedConfigs)
-            }
-            pending += 1
-            var params: ACP.Object = ["sessionId": sessionID]
-            if !options.isEmpty {
-                let (method, change) = options.removeFirst()
-                appliedConfigs.insert(ACP.configKey(method, change))
-                params.merge(change) { _, value in value }
-                try writer.write(contentsOf: ACP.request(pending, method, params))
-            } else if !prompting {
-                try await loginCheck.value
-                prompting = true
-                params["prompt"] = blocks
-                try writer.write(contentsOf: ACP.request(pending, "session/prompt", params))
-            } else {
-                guard result["stopReason"] as? String == "end_turn", !text.trimmed.isEmpty else {
-                    throw Issue("\(title) ended the ACP turn without a complete answer.")
-                }
-                closeDeadline = .now + .seconds(2)
-                guard canDelete || canClose else { return .stop }
-                try? writer.write(contentsOf: ACP.request(pending, canDelete ? "session/delete" : "session/close", params))
-            }
-            return .continued
-        }
-        guard closeDeadline != nil else { throw Retryable(errorDescription: "\(title) disconnected during the turn.", after: nil) }
-        return ChatMessage(role: "assistant", content: text.trimmed, allowsProposal: false)
     }
 }

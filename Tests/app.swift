@@ -156,6 +156,24 @@ struct AppCheck {
         panel.turns.append(another)
         redraw()
         assert(planTitles() == ["Plan · 1/1 done", "Plan · 0/1 done"])
+        let canvas = NSImage(size: NSSize(width: 400, height: 100), flipped: false) { NSColor.red.setFill(); $0.fill(); return true }
+        let wide = ChatAttachment.fromImage(canvas, name: "wide.png")!
+        let steered = ChatPanel.Turn("Start", attachments: [], shared: false, model: "test")
+        var ran = ChatPanel.Step(answer: ChatMessage(role: "assistant", content: "", toolCalls: [call]))
+        ran.executions[0].ran = true
+        ran.executions[0].output = "done"
+        ran.delivered = [ChatMessage(role: "user", content: "Use this", attachments: [wide])]
+        steered.separate = true
+        steered.steps = [ran]
+        let sent = steered.messages(recent: true)
+        precondition(sent.last?.role == "user" && sent.last?.content == "Use this" && sent.last?.attachments == [wide], "a queued message is sent as a real user message with its image")
+        precondition(!sent.dropLast().contains { $0.content.contains("Use this") }, "tool output never carries user text")
+        steered.queued = [ChatMessage(role: "user", content: "", attachments: [wide])]
+        panel.turns = [steered]
+        redraw()
+        let images = panel.transcript.subviews.compactMap { $0 as? Button }.filter { $0.toolTip == "Open wide.png" }
+        precondition(images.count == 2 && images.allSatisfy { $0.frame.width > $0.frame.height * 2 && $0.frame.maxX <= panel.transcript.bounds.width }, "images keep their shape and open on click")
+        precondition(ChatPanel.fitted(NSSize(width: 100, height: 1000), in: NSSize(width: 260, height: 200)) == NSSize(width: 24, height: 200), "tall images fit")
         local.finish()
         defaults.removeObject(forKey: "chatActionsExpanded")
         try hosts()

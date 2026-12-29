@@ -356,7 +356,11 @@ struct ChatSettings: Codable, Equatable {
         return ChatModel.matchingVariants(models).sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
     }
 
-    static func instruction(terminal: String, separate: Bool, tools: Bool, toolName: String = "run_command", subscription: Subscription? = nil) -> String {
+    static func instruction(terminal: String, separate: Bool, tools: Bool, subscription: Subscription? = nil) -> String {
+        var prefix = subscription == nil || subscription == .codex ? "" : "Use only the termy MCP server for the target. The provider's built-in tools operate in an unrelated folder. "
+        if subscription == .grok {
+            prefix += "Use search_tool to discover Termy tools, then call use_tool with tool_name such as termy__run_command and tool_input containing its arguments. "
+        }
         if separate && tools {
             let toolSummary = """
             You have a full agentic coding harness on this machine with these tools:
@@ -374,10 +378,6 @@ struct ChatSettings: Codable, Equatable {
             - update_plan: maintain a visible task checklist for multi-step work
             Prefer file and search tools over shelling out for reading, searching, and editing files. Always read relevant lines before editing. You can invoke multiple independent read-only tools in parallel.
             """
-            var prefix = subscription == nil ? "" : "Use only the termy MCP server for the target. The provider's built-in tools operate in an unrelated folder. "
-            if subscription == .grok {
-                prefix += "Use search_tool to discover Termy tools, then call use_tool with tool_name such as termy__list_dir and tool_input containing its arguments. "
-            }
             return """
             You are Termy. You are an expert agentic coding and systems assistant working alongside the user in a live \(terminal). Be concise and direct.
             \(Self.separateShell)
@@ -393,7 +393,7 @@ struct ChatSettings: Codable, Equatable {
         }
         let execution = tools
             ? """
-              You have live terminal access through the \(toolName) tool. Call \(toolName) one command at a time instead of telling the user what to type or claiming you lack terminal access.
+              You have live terminal access through the run_command tool. Call run_command one command at a time instead of telling the user what to type or claiming you lack terminal access.
               Every command must be one single line of printable ASCII (no raw newlines or heredocs; chain steps with && or ;, or use printf or python3 -c for multi-line edits).
               """
             : """
@@ -409,7 +409,7 @@ struct ChatSettings: Codable, Equatable {
         You are Termy. You are an expert terminal assistant working alongside the user in a live \(terminal). Be concise and direct.
         \(separate ? Self.separateShell : Self.leftTerminal)
         You receive the command output automatically after each command; never ask the user to copy or share results.
-        \(execution)
+        \(prefix)\(execution)
         Use the current workspace and previous results. Inspect what is needed, take action, verify the result, and summarize the outcome without repeating raw transcripts.
         Avoid interactive programs and pagers (vim, nano, less, top, watch, man); prefer non-interactive commands and flags.
         If a command fails or is rejected, read the error, adapt, and run a corrected command instead of giving up.
@@ -472,10 +472,8 @@ struct ChatSettings: Codable, Equatable {
             } else {
                 body["tools"] = [["type": "function", "function": [
                     "name": "run_command",
-                    "description": "Run one command at the active terminal prompt. Wait for its output.",
-                    "parameters": ["type": "object", "properties": [
-                        "command": ["type": "string", "description": "One printable ASCII shell command, no newlines."]
-                    ], "required": ["command"], "additionalProperties": false]
+                    "description": AgentToolCall.leftDescription,
+                    "parameters": AgentToolCall.leftParameters
                 ]]]
             }
         }
@@ -505,22 +503,26 @@ struct ChatSettings: Codable, Equatable {
         fatalError()
     }
 
-    func reply(messages: @MainActor () throws -> [ChatMessage], terminal: String, separate: Bool = false, cacheKey: String? = nil,
-               onTool: Subscription.ToolHandler, progress: @MainActor (String, Bool) -> Void,
+    func reply(messages: @MainActor () throws -> (history: [ChatMessage], turn: [ChatMessage]), agent: AgentChat, terminal: String, separate: Bool = false, cacheKey: String? = nil,
+               onTool: @escaping Subscription.ToolHandler, progress: @escaping @MainActor (String, Bool) -> Void,
                retrying notify: @MainActor (Int, Int) -> Void = { _, _ in }) async throws -> ChatMessage {
         try await Self.retrying(notify: notify) {
-            try await once(messages: messages(), terminal: terminal, separate: separate, cacheKey: cacheKey, onTool: onTool, progress: progress)
+            try await once(messages: messages(), agent: agent, terminal: terminal, separate: separate, cacheKey: cacheKey, onTool: onTool, progress: progress)
         }
     }
 
-    private func once(messages: [ChatMessage], terminal: String, separate: Bool, cacheKey: String?, onTool: Subscription.ToolHandler,
-                      progress: @MainActor (String, Bool) -> Void) async throws -> ChatMessage {
+    private func once(messages: (history: [ChatMessage], turn: [ChatMessage]), agent: AgentChat, terminal: String, separate: Bool, cacheKey: String?, onTool: @escaping Subscription.ToolHandler,
+                      progress: @escaping @MainActor (String, Bool) -> Void) async throws -> ChatMessage {
         try Task.checkCancellation()
         if let subscription {
-            let instruction = Self.instruction(terminal: terminal, separate: separate, tools: true, toolName: subscription.toolName, subscription: subscription)
-            return try await subscription.reply(messages, instruction: instruction, model: model, effort: effort, separate: separate, cacheKey: cacheKey, onTool: onTool, progress: progress)
+            let instruction = Self.instruction(terminal: terminal, separate: separate, tools: true, subscription: subscription)
+            guard subscription.isModelID(model) else { throw Issue("Choose a model in chat.") }
+            if let effort, !ChatModel.levels.contains(effort) { throw Issue("Choose a supported effort level.") }
+            return try await agent.reply(history: messages.history, turn: messages.turn,
+                                         key: .init(provider: subscription, model: model, effort: effort, instruction: instruction, separate: separate),
+                                         onTool: onTool, progress: progress)
         }
-        return try await completion(messages, key: apiKey(), terminal: terminal, separate: separate, tools: true, cacheKey: cacheKey, progress: progress)
+        return try await completion(messages.history + messages.turn, key: apiKey(), terminal: terminal, separate: separate, tools: true, cacheKey: cacheKey, progress: progress)
     }
 
     private func completion(_ messages: [ChatMessage], key: String?, terminal: String, separate: Bool, tools: Bool, cacheKey: String?,

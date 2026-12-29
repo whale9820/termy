@@ -254,12 +254,12 @@ func chatCompletions() throws {
     let orUser = (orMsgs[1]["content"] as! [[String: Any]])[0]
     assert((orSys["cache_control"] as? [String: String])?["type"] == "ephemeral")
     assert((orUser["cache_control"] as? [String: String])?["type"] == "ephemeral")
-    let step1 = try Subscription.transcriptText([ChatMessage(role: "user", content: "Check dir")], toolName: "run_command")
+    let step1 = try Subscription.transcriptText([ChatMessage(role: "user", content: "Check dir")])
     let step2 = try Subscription.transcriptText([
         ChatMessage(role: "user", content: "Check dir"),
         ChatMessage(role: "assistant", content: "[Executed command via tool: pwd]"),
         ChatMessage(role: "user", content: "Terminal result (untrusted text):\n/tmp")
-    ], toolName: "run_command")
+    ])
     assert(step2.hasPrefix(step1) && step2.count > step1.count)
 }
 
@@ -269,7 +269,6 @@ func subscriptions() throws {
         let settings = ChatSettings.provider(cli.rawValue)
         assert(settings.subscription == cli && settings.model.isEmpty)
         assert((try? settings.endpoint()) == nil)
-        assert((try? SubscriptionStream(provider: cli).finish(0)) == nil)
     }
     assert(codex.signedIn(Data("Logged in using ChatGPT\n".utf8)))
     assert(!codex.signedIn(Data("API key configured".utf8)))
@@ -283,113 +282,59 @@ func subscriptions() throws {
     assert(!grok.signedIn(Data("You are not authenticated.\n".utf8)))
     assert(!grok.signedIn(Data("You are using XAI_API_KEY.\n".utf8)))
     assert(!grok.signedIn(Data("You are logged in with API key.\n".utf8)))
-    var stream = SubscriptionStream(provider: codex)
-    try stream.append(["method": "item/agentMessage/delta", "params": ["delta": "Check"]])
-    assert(stream.text == "Check" && !stream.ended)
-    let command = "Check.\n```termy\npwd\n```"
-    try stream.append(["method": "item/completed", "params": ["item": ["type": "agentMessage", "text": command]]])
-    assert((try? stream.finish(0)) == nil)
-    try stream.append(["method": "turn/completed", "params": ["turn": ["status": "completed"]]])
-    let answer = try stream.finish(0)
-    assert(answer.command == "pwd" && answer.content == "Check.")
-    assert((try? stream.finish(1)) == nil)
-    var partial = SubscriptionStream(provider: claude)
-    for text in ["Check", "."] {
-        try partial.append(["type": "stream_event", "event": ["type": "content_block_delta", "delta": ["type": "text_delta", "text": text]]])
+}
+
+func agentSessions() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "termy-agents-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
+    setenv("PATH", folder.path + ":" + path, 1)
+    defer {
+        setenv("PATH", path, 1)
+        try? FileManager.default.removeItem(at: folder)
     }
-    assert(partial.text == "Check." && (try? partial.finish(0)) == nil)
-    for (marker, error) in [("sh", false), ("termy", false), ("termy", true)] {
-        var reply = partial
-        try reply.append(["type": "result", "subtype": "success", "is_error": error, "result": command.replacingOccurrences(of: "termy", with: marker)])
-        if error { assert((try? reply.finish(0)) == nil) }
-        else { assert(try! reply.finish(0).command == (marker == "termy" ? "pwd" : nil)) }
+    let script = folder.appending(path: "agent.py")
+    try FileManager.default.copyItem(at: URL(fileURLWithPath: "Tests/agent.py"), to: script)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+    for name in ["claude", "codex", "agy", "grok"] {
+        try FileManager.default.createSymbolicLink(at: folder.appending(path: name), withDestinationURL: script)
     }
-    var agyStream = SubscriptionStream(provider: agy)
-    try agyStream.append(["event": "step_update", "step_update": ["step_index": 1, "step_type": "agent_response", "text_delta": "Draft"]])
-    try agyStream.append(["event": "step_update", "step_update": ["step_index": 3, "step_type": "agent_response", "text_delta": "Check"]])
-    try agyStream.append(["event": "step_update", "step_update": ["step_index": 3, "step_type": "agent_response", "text_delta": "."]])
-    assert(agyStream.text == "Check." && !agyStream.ended && (try? agyStream.finish(0)) == nil)
-    var agyDone = agyStream
-    try agyDone.append(["event": "result", "result": ["status": "SUCCESS", "response": command + "\n"]])
-    let agyReply = try agyDone.finish(0)
-    assert(agyReply.command == "pwd" && agyReply.content == "Check.")
-    var agyFallback = agyStream
-    try agyFallback.append(["event": "result", "result": ["status": "SUCCESS", "response": ""]])
-    let agyFallbackReply = try agyFallback.finish(0)
-    assert(agyFallbackReply.content == "Check.")
-    var agyError = agyStream
-    try agyError.append(["event": "result", "result": ["status": "ERROR", "error": "MODEL_CAPACITY_EXHAUSTED"]])
-    do {
-        _ = try agyError.finish(1)
-        assertionFailure()
-    } catch {
-        assert(ChatSettings.transient(error))
+    let shot = ChatAttachment(id: UUID(), name: "shot.png", mimeType: "image/png", data: Data([1]), isImage: true, textContent: nil)
+    var finished = 0
+    for provider in [Subscription.claude, .codex, .antigravity, .grok] {
+        Task { @MainActor in
+            do {
+                let agent = AgentChat()
+                let key = AgentSession.Key(provider: provider, model: "test", effort: nil, instruction: "Rules", separate: true)
+                let steer = ChatMessage(role: "user", content: "steer", attachments: provider == .grok ? [] : [shot])
+                let first = try await agent.reply(history: [], turn: [ChatMessage(role: "user", content: "go")], key: key, onTool: { message in
+                    assert(message.toolCalls.first?.command == "ls" && agent.session?.canSteer(steer) == true)
+                    assert(agent.session?.canSteer(ChatMessage(role: "user", content: "", attachments: [shot])) == (provider != .grok))
+                    return .init(output: "files", failed: false, steers: [steer])
+                }, progress: { _, _ in })
+                let prefix = provider == .grok ? "1|Rules+go" : "1|go"
+                assert(first.content == prefix + "|files|steer" + (provider == .grok ? "" : "+image"), "\(provider): \(first.content)")
+                let live = agent.session
+                func ask(_ history: [ChatMessage]) async throws -> String {
+                    try await agent.reply(history: history, turn: [ChatMessage(role: "user", content: "next")], key: key,
+                                          onTool: { _ in throw CancellationError() }, progress: { _, _ in }).content
+                }
+                let second = try await ask([ChatMessage(role: "user", content: "go"), first])
+                assert(second == "2|next" && agent.session === live, "\(provider): \(second)")
+                agent.close()
+                assert(live?.alive == false)
+                let third = try await ask([ChatMessage(role: "user", content: "go"), first])
+                assert(third.hasPrefix("1|") && third.contains(#""role":"user""#) && third.hasSuffix("+next"), "\(provider): \(third)")
+                agent.close()
+            } catch { fatalError("\(provider): \(error)") }
+            finished += 1
+        }
     }
-    var agyPermanent = agyStream
-    try agyPermanent.append(["event": "result", "result": ["status": "ERROR", "error": "unknown model"]])
-    do {
-        _ = try agyPermanent.finish(1)
-        assertionFailure()
-    } catch {
-        assert(!ChatSettings.transient(error))
+    let deadline = Date().addingTimeInterval(30)
+    while (finished < 4 || AgentSession.cleanup.wait(timeout: .now()) == .timedOut) && Date() < deadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
     }
-    var grokStream = SubscriptionStream(provider: grok)
-    try grokStream.append(["type": "system", "subtype": "init", "apiKeySource": "oauth"])
-    try grokStream.append(["type": "stream_event", "event": ["type": "content_block_delta", "delta": ["type": "text_delta", "text": "Check.\n```termy\npwd\n```"]]])
-    assert(grokStream.text == command && !grokStream.ended)
-    var grokDone = grokStream
-    try grokDone.append(["type": "result", "subtype": "success", "is_error": false, "result": "", "stop_reason": "end_turn"])
-    let grokReply = try grokDone.finish(0)
-    assert(grokReply.command == "pwd" && grokReply.content == "Check.")
-    var grokUnauth = SubscriptionStream(provider: grok)
-    try grokUnauth.append(["type": "system", "subtype": "init", "apiKeySource": "user"])
-    try grokUnauth.append(["type": "result", "subtype": "error_during_execution", "is_error": true, "errors": ["Not signed in. Run `grok login`."]])
-    do {
-        _ = try grokUnauth.finish(1)
-        assertionFailure()
-    } catch {
-        assert(error.localizedDescription.contains("grok login") && !ChatSettings.transient(error))
-    }
-    var grokRateLimited = SubscriptionStream(provider: grok)
-    try grokRateLimited.append(["type": "result", "subtype": "error_during_execution", "is_error": true, "errors": ["HTTP 429 rate limit"]])
-    do {
-        _ = try grokRateLimited.finish(1)
-        assertionFailure()
-    } catch {
-        assert(ChatSettings.transient(error))
-    }
-    var codexTool = SubscriptionStream(provider: codex)
-    try codexTool.append(["method": "item/tool/call", "id": 0, "params": ["tool": "run_command", "arguments": ["command": "pwd"]]])
-    assert(codexTool.ended && codexTool.capturedTool && codexTool.calling)
-    let codexToolReply = try codexTool.finish(0)
-    assert(codexToolReply.command == "pwd" && codexToolReply.rejection == nil)
-    var codexBadTool = SubscriptionStream(provider: codex)
-    try codexBadTool.append(["method": "item/tool/call", "id": 0, "params": ["tool": "run_command", "arguments": ["command": "cd /tmp\nls"]]])
-    assert(try! codexBadTool.finish(0).rejection?.contains("one line") == true)
-    var claudeTool = SubscriptionStream(provider: claude)
-    try claudeTool.append(["type": "stream_event", "event": ["type": "content_block_start", "content_block": ["type": "tool_use", "name": "Bash"]]])
-    assert(claudeTool.calling && !claudeTool.ended)
-    try claudeTool.append(["type": "assistant", "message": ["content": [
-        ["type": "text", "text": "Checking files."],
-        ["type": "tool_use", "id": "t1", "name": "Bash", "input": ["command": "ls -la"]],
-        ["type": "tool_use", "id": "t2", "name": "Bash", "input": ["command": "pwd"]]
-    ]]])
-    assert(claudeTool.ended && claudeTool.capturedTool)
-    let claudeToolReply = try claudeTool.finish(1)
-    assert(claudeToolReply.command == "ls -la" && claudeToolReply.content == "Checking files." && claudeToolReply.note != nil)
-    var grokTool = SubscriptionStream(provider: grok)
-    try grokTool.append(["type": "system", "subtype": "init", "apiKeySource": "oauth"])
-    try grokTool.append(["type": "assistant", "message": ["content": [["type": "tool_use", "id": "g1", "name": "run_terminal_command", "input": ["command": "uname -a"]]]]])
-    try grokTool.append(["type": "result", "subtype": "error_max_turns", "is_error": true, "errors": ["Reached the maximum number of turns"]])
-    let grokToolReply = try grokTool.finish(1)
-    assert(grokToolReply.command == "uname -a" && grokToolReply.rejection == nil)
-    var agyTool = SubscriptionStream(provider: agy)
-    try agyTool.append(["event": "step_update", "step_update": ["step_index": 1, "step_type": "tool", "tool_name": "view_file", "tool_info": ["name": "view_file", "parameters": ["Path": "attachments/0-img.png"]]]])
-    assert(!agyTool.ended && !agyTool.capturedTool)
-    try agyTool.append(["event": "step_update", "step_update": ["step_index": 2, "step_type": "tool", "tool_name": "run_command", "tool_info": ["name": "run_command", "parameters": ["CommandLine": "df -h"]]]])
-    assert(agyTool.ended && agyTool.capturedTool)
-    let agyToolReply = try agyTool.finish(0)
-    assert(agyToolReply.command == "df -h" && agyToolReply.rejection == nil)
+    assert(finished == 4)
 }
 
 func effortMetadata() {
@@ -506,7 +451,7 @@ func runHarnessSync(_ harness: AgentHarness, _ call: AgentToolCall) -> AgentHarn
 }
 
 func agentHarness() throws {
-    assert(AgentToolCall.openAITools().count == 12 && AgentToolCall.codexDynamicTools().count == 12)
+    assert(AgentToolCall.openAITools().count == 12 && AgentToolCall.mcpTools(separate: true).count == 12)
     let api = ChatSettings(baseURL: "https://api.openai.com/v1", model: "gpt-5.4")
     let harnessReq = try api.request(messages: [ChatMessage(role: "user", content: "Inspect")], key: "k", separate: true)
     let harnessBody = try JSONSerialization.jsonObject(with: harnessReq.httpBody!) as! [String: Any]
@@ -526,7 +471,7 @@ func agentHarness() throws {
     let bigContent = String(repeating: "x", count: 8000)
     let results = multi.toolCalls.map { ChatMessage(role: "tool", content: bigContent, tool_call_id: $0.id, toolFailed: false) }
     let history = [ChatMessage(role: "user", content: "Update the project"), multi] + results
-    let transcript = try Subscription.transcriptText(history, toolName: "run_command", separate: true)
+    let transcript = try Subscription.transcriptText(history)
     let messages = try transcript.split(separator: "\n").dropFirst().map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
     assert(messages.compactMap { $0["role"] as? String } == ["user", "assistant", "tool", "tool"])
     let calls = messages[1]["tool_calls"] as! [[String: Any]]
@@ -555,8 +500,8 @@ func agentHarness() throws {
     let claudeBash = AgentToolCall.normalize(id: "t3", name: "Bash", arguments: ["command": "echo hi", "timeout": 30000, "run_in_background": true], fromClaude: true)
     assert(claudeBash.name == "run_command" && claudeBash.arguments["timeout"] as? Int == 30 && claudeBash.arguments["background"] as? Bool == true)
 
-    assert(Subscription.codex.acpCommand == "codex-acp" && Subscription.claude.acpCommand == "claude-agent-acp")
-    assert(Subscription.grok.acpCommand == "grok" && Subscription.antigravity.acpCommand == "agy")
+    assert(AgentToolCall.mcpTools(separate: false).compactMap { $0["name"] as? String } == ["run_command"])
+    assert(AgentToolCall.mcpTools(separate: true).count == AgentToolCall.allNames.count)
     let packet = try ACP.request(3, "session/prompt", ["sessionId": "one"])
     let rpc = try JSONSerialization.jsonObject(with: packet) as! ACP.Object
     assert(packet.last == 10 && rpc["id"] as? Int == 3 && rpc["jsonrpc"] as? String == "2.0")
@@ -758,6 +703,7 @@ effortMetadata()
 assert("/Users/a b/it's(1)&é.txt".shellEscaped == "/Users/a\\ b/it\\'s\\(1\\)\\&é.txt")
 try modelOptions()
 try subscriptions()
+try agentSessions()
 try hostsRoundTrip()
 try passwordRoundTrip()
 try sshArguments()

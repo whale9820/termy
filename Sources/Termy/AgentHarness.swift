@@ -673,12 +673,20 @@ struct AgentToolCall: Equatable {
         ]
     }
 
+    static let leftDescription = "Run one command at the active terminal prompt. Wait for its output."
+    static var leftParameters: [String: Any] {
+        ["type": "object", "properties": [
+            "command": ["type": "string", "description": "One printable ASCII shell command, no newlines."]
+        ], "required": ["command"], "additionalProperties": false]
+    }
+
     static func openAITools() -> [[String: Any]] {
         toolSchemas().map { ["type": "function", "function": $0] }
     }
 
-    static func codexDynamicTools() -> [[String: Any]] {
-        toolSchemas().map { schema in
+    static func mcpTools(separate: Bool) -> [[String: Any]] {
+        if !separate { return [["name": "run_command", "description": leftDescription, "inputSchema": leftParameters]] }
+        return toolSchemas().map { schema in
             [
                 "name": schema["name"] ?? "",
                 "description": schema["description"] ?? "",
@@ -694,9 +702,10 @@ final class AgentHarness: @unchecked Sendable {
         case ssh(host: Host, controlPath: String)
     }
 
-    struct ExecutionResult: Equatable {
+    struct ExecutionResult {
         let output: String
         let failed: Bool
+        var steers: [ChatMessage] = []
     }
 
     private struct BackgroundJob {
