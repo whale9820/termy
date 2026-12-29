@@ -89,7 +89,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if workspace.sessions.contains(where: { !$0.ended }) && !confirm("Quit Termy?", "This closes all active terminal sessions.", "Quit") {
             return .terminateCancel
         }
-        for session in workspace.sessions { session.finish(); session.terminal.terminate() }
+        window.orderOut(nil)
+        Session.closeAll(workspace.sessions)
         return .terminateNow
     }
 }

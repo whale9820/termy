@@ -165,5 +165,28 @@ struct AppCheck {
         let state = session.terminal.terminalContentSnapshot(region: .viewport)!.inputState
         precondition(!state.isAlternateBuffer && state.mouseMode == .off && !state.focusReportingEnabled && !state.bracketedPasteMode
             && !state.applicationCursor && state.keyboardEnhancementFlags.isEmpty, "a reconnect starts with default input modes")
+        let slow = folder.appending(path: "slow"), pids = folder.appending(path: "pids")
+        try Data("""
+        #!/bin/sh
+        if mkdir "$0.ran"; then
+            /bin/sh -c 'trap "sleep 0.5; exit" HUP; echo $$ >> "$0"; while :; do sleep 0.1; done' "\(pids.path)" &
+        else
+            trap '' HUP TERM
+        fi
+        echo $$ >> "\(pids.path)"
+        while :; do sleep 0.1; done
+        """.utf8).write(to: slow)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: slow.path)
+        setenv("SHELL", slow.path, 1)
+        func started() -> [pid_t] { ((try? String(contentsOf: pids, encoding: .utf8)) ?? "").split(separator: "\n").compactMap { pid_t($0) } }
+        let slowExit = Session(destination: .local, frame: .zero), stubborn = Session(destination: .local, frame: .zero)
+        slowExit.start()
+        wait("the slow session starts") { started().count == 2 }
+        stubborn.start()
+        wait("the stubborn session starts") { started().count == 3 }
+        precondition(started().allSatisfy(Session.isRunning), "the quit fixtures are running")
+        Session.closeAll([session, slowExit])
+        precondition(!started().prefix(2).contains(where: Session.isRunning), "quitting waits for programs that exit slowly")
+        precondition(!started().contains(where: Session.isRunning), "quitting stops shells that ignore the hangup")
     }
 }

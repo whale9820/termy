@@ -76,6 +76,7 @@ final class Session: TerminalViewDelegate {
     let destination: Destination
     let terminal: RemoteTerminal
     private(set) var controlPath = ""
+    private static var controlPaths: Set<String> = []
     private(set) var harness: AgentHarness?
     private var reportedDirectory: String?
     private var agentDirectory: String?
@@ -131,6 +132,7 @@ final class Session: TerminalViewDelegate {
         terminal.scroll(toPosition: 1)
         if case .ssh = destination {
             controlPath = NSTemporaryDirectory() + "termy-" + UUID().uuidString.prefix(8)
+            Self.controlPaths.insert(controlPath)
             connecting = true
             awaitingExit = true
             observe()
@@ -192,6 +194,50 @@ final class Session: TerminalViewDelegate {
         terminal.setProcessOutputHandler(nil)
         update = nil
         onExit = nil
+    }
+
+    static func closeAll(_ sessions: [Session]) {
+        let running = descendants(of: getpid())
+        for session in sessions {
+            session.finish()
+            session.terminal.terminate()
+        }
+        let pids = running.union(children(of: getpid()))
+        wait(seconds: 3) { pids.contains(where: isRunning) }
+        for pid in children(of: getpid()) { kill(pid, SIGKILL) }
+        for path in controlPaths where FileManager.default.fileExists(atPath: path) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            process.arguments = ["-F", "none", "-S", path, "-O", "exit", "termy"]
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try? process.run()
+        }
+        wait(seconds: 1) { controlPaths.contains(where: FileManager.default.fileExists) }
+    }
+
+    private static func children(of parent: pid_t) -> Set<pid_t> {
+        var pids = [pid_t](repeating: 0, count: 4096)
+        let bytes = proc_listpids(UInt32(PROC_PPID_ONLY), UInt32(parent), &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        return Set(pids.prefix(max(0, Int(bytes)) / MemoryLayout<pid_t>.size).filter { $0 > 1 })
+    }
+
+    private static func descendants(of parent: pid_t) -> Set<pid_t> {
+        children(of: parent).reduce(into: []) { $0.formUnion(descendants(of: $1).union([$1])) }
+    }
+
+    static func isRunning(_ pid: pid_t) -> Bool {
+        var path = [CChar](repeating: 0, count: 4096)
+        return proc_pidpath(pid, &path, UInt32(path.count)) > 0
+    }
+
+    private static func wait(seconds: TimeInterval, while busy: () -> Bool) {
+        let limit = Date().addingTimeInterval(seconds)
+        while busy() && Date() < limit {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            usleep(5_000)
+        }
     }
 
     private func launch() {
