@@ -63,6 +63,11 @@ elif name == "codex":
     while True:
         message = read()
         method, number = message.get("method"), message.get("id")
+        if method == "thread/start":
+            params = message["params"]
+            assert params["isolatedDynamicTools"] and params["baseInstructions"] and params["developerInstructions"]
+            assert params["sandbox"] == "read-only" and params["environments"] == []
+            assert {"write_file", "edit_file", "run_command"} <= {tool["name"] for tool in params["dynamicTools"]}
         if method == "turn/start":
             turns += 1
             question = describe(message["params"]["input"])

@@ -223,6 +223,8 @@ final class AgentSession: @unchecked Sendable {
             let result = try await request("thread/start", [
                 "model": key.model, "ephemeral": true, "approvalPolicy": "never", "sandbox": "read-only",
                 "baseInstructions": key.instruction, "config": ["mcp_servers": disabled],
+                "isolatedDynamicTools": true,
+                "developerInstructions": "Use Termy tools for requested changes. Termy handles approvals and runs tools with the terminal user's permissions, independently of the Codex sandbox. Report access errors based on tool results.",
                 "dynamicTools": AgentToolCall.mcpTools(separate: key.separate).map { $0.merging(["type": "function"]) { value, _ in value } },
                 "environments": []
             ])
