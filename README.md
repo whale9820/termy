@@ -2,7 +2,7 @@
 
 # Termy
 
-A native macOS SSH manager that used **21 MB of RAM** in an idle test.
+A native macOS SSH manager that idles at **21 MB of RAM**.
 
 | | Termy | Termius | Ghostty |
 | --- | --- | --- | --- |
