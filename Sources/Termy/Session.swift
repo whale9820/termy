@@ -115,7 +115,7 @@ final class Session: TerminalViewDelegate {
         let local = destination == .local
         let graphics = KittyGraphicsConfiguration(
             storageLimitBytesPerScreen: 320_000_000,
-            localMediaPolicy: local ? [.temporaryFiles, .sharedMemory] : [],
+            localMediaPolicy: local ? [.regularFiles, .temporaryFiles, .sharedMemory] : [],
             trustedTemporaryDirectory: local ? URL(fileURLWithPath: NSTemporaryDirectory()) : nil)
         terminal = RemoteTerminal(frame: frame, font: Preferences.terminalFont,
                                   options: TerminalOptions(scrollback: 20_000, kittyGraphics: graphics))

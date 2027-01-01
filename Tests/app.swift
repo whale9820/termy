@@ -186,6 +186,18 @@ struct AppCheck {
             return session
         }
         func rows(_ session: Session) -> [String] { session.terminal.terminalContentSnapshot(region: .all, buffer: .normal)!.rows.map(\.text) }
+        let png = folder.appending(path: "image.png")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "Assets/OpenAI.png"), to: png)
+        let path = Data(png.path.utf8).base64EncodedString()
+        for destination in [Destination.local, .ssh(Host(address: "example.org")), .serial("fixture", 9600)] {
+            let session = Session(destination: destination, frame: NSRect(x: 0, y: 0, width: 1440, height: 800))
+            session.terminal.feed(text: "\u{1b}_Ga=T,f=100,t=f,c=60;\(path)\u{1b}\\!")
+            wait("the terminal parses the image command") { rows(session).contains { $0.hasSuffix("!") } }
+            let column = session.terminal.terminalContentSnapshot(region: .viewport)!.cursorColumn
+            precondition(column == (destination == .local ? 61 : 1), "only local tabs place Kitty images from regular files")
+            precondition(FileManager.default.fileExists(atPath: png.path), "Kitty keeps regular files")
+        }
+
         let zsh = shell("PS1='ready> '\n")
         defer { zsh.finish(); zsh.terminal.terminate() }
         zsh.terminal.send(txt: "echo \"$USER_ENV-${ZDOTDIR-unset}-$TERM_PROGRAM-$PWD:t\"; seq 1 40\n")
