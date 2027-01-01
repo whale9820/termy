@@ -189,6 +189,7 @@ struct AppCheck {
         let png = folder.appending(path: "image.png")
         try FileManager.default.copyItem(at: URL(fileURLWithPath: "Assets/OpenAI.png"), to: png)
         let path = Data(png.path.utf8).base64EncodedString()
+        let inlinePNG = try Data(contentsOf: png).base64EncodedString()
         for destination in [Destination.local, .ssh(Host(address: "example.org")), .serial("fixture", 9600)] {
             let session = Session(destination: destination, frame: NSRect(x: 0, y: 0, width: 1440, height: 800))
             session.terminal.feed(text: "\u{1b}_Ga=T,f=100,t=f,c=60;\(path)\u{1b}\\!")
@@ -196,6 +197,12 @@ struct AppCheck {
             let column = session.terminal.terminalContentSnapshot(region: .viewport)!.cursorColumn
             precondition(column == (destination == .local ? 61 : 1), "only local tabs place Kitty images from regular files")
             precondition(FileManager.default.fileExists(atPath: png.path), "Kitty keeps regular files")
+
+            let before = session.terminal.terminalContentSnapshot(region: .viewport)!.cursorRow
+            session.terminal.feed(text: "\r\u{1b}]1337;File=inline=1;width=60:\(inlinePNG)\u{07}\nend")
+            wait("the terminal parses the iTerm2 image") { rows(session).contains("end") }
+            let after = session.terminal.terminalContentSnapshot(region: .viewport)!.cursorRow
+            precondition(after > before + 1, "iTerm2 inline PNGs occupy rows in local, SSH and serial tabs")
         }
 
         let zsh = shell("PS1='ready> '\n")
@@ -209,16 +216,18 @@ struct AppCheck {
         let image = folder.appending(path: "image.sh"), result = folder.appending(path: "result")
         let program = """
         import os, sys, termios, tty, tempfile, base64, select
-        assert os.environ["CLAUDE_CODE_FORCE_TERMINAL_IMAGES"] == "1"
-        assert os.path.isfile(os.environ["CLAUDE_CODE_PLUGIN_DIRS"])
         tty.setraw(0)
+        assert "Fi" in os.environ["TERM_FEATURES"]
+        os.write(1, b"\\x1b]1337;Capabilities\\x1b\\\\")
+        capabilities = os.read(0, 256)
+        assert capabilities == b"\\x1b]1337;Capabilities=" + os.environ["TERM_FEATURES"].encode() + b"\\x1b\\\\"
         def ask(control, payload):
             os.write(1, b"\\x1b_G" + control + b";" + base64.b64encode(payload) + b"\\x1b\\\\")
             reply = b""
             while not reply.endswith(b"\\x1b\\\\") and select.select([0], [], [], 10)[0]: reply += os.read(0, 4096)
             return reply
         if int(os.getenv("KITTY_WINDOW_ID", "0")) > 0:
-            png = b"\(try Data(contentsOf: URL(fileURLWithPath: "Assets/OpenAI.png")).base64EncodedString())"
+            png = b"\(inlinePNG)"
             for start in range(0, len(png), 4096):
                 control = b"a=T,t=d,f=100,c=10,r=5,i=8,C=1," if start == 0 else b""
                 more = b"1" if start + 4096 < len(png) else b"0"

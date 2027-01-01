@@ -5,7 +5,6 @@ import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from zipfile import ZipFile
 
 os.chdir(Path(__file__).resolve().parent)
 version = runpy.run_path("termy")["VERSION"]
@@ -15,9 +14,6 @@ Path(".build").mkdir(exist_ok=True)
 checks = [f"Sources/Termy/{name}.swift" for name in ("Host", "Views", "HostFields", "Inspector", "AgentHarness", "Chat", "EffortCatalog", "Subscription", "ACP", "AgentSession", "SkillInstaller", "ChatSettingsView", "Theme", "Updater")]
 shutil.copy("Assets/ModelEfforts.json", ".build")
 shutil.copy("Assets/TermySkill.md", ".build")
-with ZipFile(".build/ClaudeImages.zip", "w") as plugin:
-    for name in (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/images.js"):
-        plugin.write(Path("Assets/ClaudeImages") / name, name)
 with ThreadPoolExecutor() as pool:
     checked = pool.submit(lambda: (run(["swiftc", *checks, "Tests/main.swift", "-o", ".build/check"]), run([".build/check"])))
     run(["swift", "build", "-c", "release", "-Xswiftc", "-Osize",
@@ -36,8 +32,7 @@ binary.parent.mkdir(parents=True)
 shutil.copy(".build/release/Termy", binary)
 run(["strip", "-x", binary])
 resources = contents / "Resources"
-shutil.copytree("Assets", resources, ignore=shutil.ignore_patterns("ClaudeImages"))
-shutil.copy(".build/ClaudeImages.zip", resources)
+shutil.copytree("Assets", resources)
 shutil.copy(".build/checkouts/SwiftTerm/LICENSE", resources / "SwiftTerm-LICENSE.txt")
 info = dict(CFBundleName="Termy", CFBundleExecutable="Termy", CFBundleIconFile="Termy",
             CFBundleIdentifier="app.termy.ssh", CFBundlePackageType="APPL",

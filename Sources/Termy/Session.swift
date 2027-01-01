@@ -75,6 +75,7 @@ enum Destination: Equatable {
 final class Session: TerminalViewDelegate {
     let destination: Destination
     let terminal: RemoteTerminal
+    private static let imageFeatures = "Fi"
     private let kittyWindowID = Int32.random(in: 1 ... .max)
     private let directory: String?
     static var zshIntegration = Bundle.main.resourceURL?.appending(path: "zsh")
@@ -118,7 +119,8 @@ final class Session: TerminalViewDelegate {
             localMediaPolicy: local ? [.regularFiles, .temporaryFiles, .sharedMemory] : [],
             trustedTemporaryDirectory: local ? URL(fileURLWithPath: NSTemporaryDirectory()) : nil)
         terminal = RemoteTerminal(frame: frame, font: Preferences.terminalFont,
-                                  options: TerminalOptions(scrollback: 20_000, kittyGraphics: graphics))
+                                  options: TerminalOptions(scrollback: 20_000, kittyGraphics: graphics,
+                                                           featureReport: Self.imageFeatures))
         terminal.terminalDelegate = self
         terminal.session = self
         terminal.linkHighlightMode = .hover
@@ -276,7 +278,7 @@ final class Session: TerminalViewDelegate {
 
     private func launch() {
         var environment = Terminal.getEnvironmentVariables()
-        environment.append("TERM_PROGRAM=Termy")
+        environment += ["TERM_PROGRAM=Termy", "TERM_FEATURES=" + Self.imageFeatures]
         if destination.isShell { environment.append("KITTY_WINDOW_ID=\(kittyWindowID)") }
         if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
             environment.append("TERM_PROGRAM_VERSION=" + version)
@@ -299,9 +301,6 @@ final class Session: TerminalViewDelegate {
         case .local:
             let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
             environment += ["SHELL=" + shell, "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR=" + NSTemporaryDirectory()]
-            if let plugin = Bundle.main.path(forResource: "ClaudeImages", ofType: "zip") {
-                environment += ["CLAUDE_CODE_PLUGIN_DIRS=" + plugin, "CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1"]
-            }
             if Preferences.shellIntegration, shell.hasSuffix("/zsh"), let folder = Self.zshIntegration,
                FileManager.default.isReadableFile(atPath: folder.appending(path: ".zshenv").path) {
                 environment.append("ZDOTDIR=" + folder.path)
