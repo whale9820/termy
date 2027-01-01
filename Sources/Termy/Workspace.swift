@@ -17,12 +17,14 @@ final class Workspace: Surface, NSTextFieldDelegate {
     var selected: UUID?
     var filter: String?
     var list = false
-    var sessions: [Session] = []
+    private var tabs: [Tab] = []
+    var sessions: [Session] { tabs.flatMap(\.sessions) }
+    let dropdown = QuickTerminal()
     var current: Session?
     private var chatOpen = !UserDefaults.standard.bool(forKey: "chatCollapsed")
     let connection = ConnectionOverlay()
     let terminalCard: Surface = {
-        let card = Surface(.terminal, 12)
+        let card = Surface(.terminalBackground, 12)
         card.outline(.line)
         return card
     }()
@@ -141,7 +143,7 @@ final class Workspace: Surface, NSTextFieldDelegate {
                 agentBar.put(agentStop, start + 30 + text + 18, 16, 92, 32)
             }
             terminalCard.frame = frame
-            current.terminal.frame = frame.insetBy(dx: 14, dy: 12)
+            layoutPanes(current)
             if chatOpen {
                 if current.chat == nil {
                     current.chat = ChatPanel(current) { [weak self] in self?.openSettings(chat: true) }
@@ -150,7 +152,7 @@ final class Workspace: Surface, NSTextFieldDelegate {
                     put(chat, w - chatWidth, 58, chatWidth - 8, h - 15)
                 }
             }
-            if connection.superview != nil { connection.frame = frame }
+            if connection.superview != nil { connection.frame = overlayFrame }
             return
         }
         let left: CGFloat = w < 1080 ? 152 : 184
@@ -175,34 +177,148 @@ final class Workspace: Surface, NSTextFieldDelegate {
         renderGrid()
     }
 
+    private func tab(of session: Session?) -> Tab? {
+        tabs.first { tab in tab.sessions.contains { $0 === session } }
+    }
+
+    private var overlayFrame: NSRect {
+        guard let current, let tab = tab(of: current), tab.sessions.count > 1, !tab.zoomed else { return terminalCard.frame }
+        return current.terminal.frame
+    }
+
+    private func layoutPanes(_ current: Session) {
+        let area = terminalCard.frame.insetBy(dx: 14, dy: 12)
+        var panes = [(current, area)]
+        var dividers: [Divider] = []
+        if let tab = tab(of: current), !tab.zoomed {
+            (panes, dividers) = tab.root.place(in: area) { [weak self] in
+                guard let self, launcher == nil, let current = self.current else { return }
+                layoutPanes(current)
+                if connection.superview != nil { connection.frame = overlayFrame }
+            }
+        }
+        for view in subviews where view is RemoteTerminal || view is Divider {
+            if !dividers.contains(where: { $0 === view }) && !panes.contains(where: { $0.0.terminal === view }) { view.removeFromSuperview() }
+        }
+        for divider in dividers where divider.superview !== self { addSubview(divider) }
+        for (session, frame) in panes {
+            let terminal = session.terminal
+            terminal.frame = frame
+            terminal.alphaValue = session === current ? 1 : 0.6
+            if terminal.superview !== self { addSubview(terminal) }
+            terminal.rescale(CGFloat(Preferences.zoom) / 100)
+        }
+    }
+
+    private func focusPane(_ session: Session) {
+        guard launcher == nil, let current, session !== current, let tab = tab(of: session), tab === self.tab(of: current) else { return }
+        current.chat?.removeFromSuperview()
+        connection.removeFromSuperview()
+        connectionSession = nil
+        self.current = session
+        tab.focused = session
+        session.attention = false
+        refresh()
+        updateConnection()
+        window?.makeFirstResponder(session.terminal)
+    }
+
+    @objc func splitRight() { split(vertical: true) }
+    @objc func splitDown() { split(vertical: false) }
+
+    func split(vertical: Bool) {
+        guard !dropdown.isKey, launcher == nil, let current, let tab = tab(of: current), current.destination.isShell,
+              let destination = current.destination.refreshed(store.hosts) else { return NSSound.beep() }
+        tab.zoomed = false
+        layoutPanes(current)
+        let size = current.terminal.frame.size
+        guard (vertical ? size.width : size.height) >= 240 else { return NSSound.beep() }
+        let session = makeSession(destination, directory: current.destination == .local ? current.terminalDirectory : nil)
+        tab.root.split(current, with: session, vertical: vertical)
+        focusPane(session)
+        session.start()
+    }
+
+    @objc func nextPane() { cyclePane(1) }
+    @objc func previousPane() { cyclePane(-1) }
+
+    private func cyclePane(_ step: Int) {
+        guard !dropdown.isKey, launcher == nil, let tab = tab(of: current) else { return }
+        let panes = tab.sessions
+        guard panes.count > 1, let index = panes.firstIndex(where: { $0 === current }) else { return }
+        focusPane(panes[(index + step + panes.count) % panes.count])
+    }
+
+    @objc func zoomPane() {
+        guard !dropdown.isKey, launcher == nil, let tab = tab(of: current), tab.sessions.count > 1 else { return }
+        tab.zoomed.toggle()
+        refresh()
+        if tab.zoomed == false { window?.makeFirstResponder(current?.terminal) }
+    }
+
+    private var activeTerminal: RemoteTerminal? {
+        if dropdown.isKey { return dropdown.session?.terminal }
+        return launcher == nil ? current?.terminal : nil
+    }
+
+    @objc func findNext(_ sender: NSMenuItem) { activeTerminal?.performFindPanelAction(sender) }
+
+    @objc func selectOutput() {
+        if activeTerminal?.selectSemanticCommandOutput() != true { NSSound.beep() }
+    }
+
+    @objc func previousPrompt() { jumpPrompt(up: true) }
+    @objc func nextPrompt() { jumpPrompt(up: false) }
+
+    private func jumpPrompt(up: Bool) {
+        if let text = NSApp.keyWindow?.firstResponder as? NSTextView {
+            if up { text.moveToBeginningOfDocument(nil) } else { text.moveToEndOfDocument(nil) }
+            return
+        }
+        guard let terminal = activeTerminal else { return }
+        if let row = up ? terminal.previousSemanticPromptRow() : terminal.nextSemanticPromptRow() { terminal.scrollTo(row: row) }
+        else if !up { terminal.scroll(toPosition: 1) }
+    }
+
+    func style() {
+        terminalCard.layer?.backgroundColor = NSColor.terminalBackground.cgColor
+        for session in sessions { session.style() }
+        dropdown.style()
+        dropdown.register()
+    }
+
     func renderTabs() {
         top.subviews = []
-        let waiting = sessions.filter(\.attention).count
+        let waiting = tabs.filter { $0.sessions.contains(where: \.attention) }.count
+        let shown = tab(of: current)
         NSApp.dockTile.badgeLabel = waiting == 0 ? nil : String(waiting)
         top.put(Button("Hosts", icon: "server.rack", bg: current == nil && launcher == nil ? .field : .line) { [weak self] in self?.show(nil) }, 83, 10, 108, 30)
         let terminal = current != nil && launcher == nil
         let available = max(0, bounds.width - 271 - (launcher == nil ? 0 : 245) - (terminal ? 44 : 0))
-        let size = min(172, floor(available / CGFloat(max(1, sessions.count))))
-        let visible = min(sessions.count, Int(available / max(102, size)))
-        let start = max(0, (sessions.firstIndex { $0 === current } ?? 0) - visible + 1)
+        let size = min(172, floor(available / CGFloat(max(1, tabs.count))))
+        let visible = min(tabs.count, Int(available / max(102, size)))
+        let start = max(0, (tabs.firstIndex { $0 === shown } ?? 0) - visible + 1)
         var x: CGFloat = 197
-        for session in sessions.dropFirst(start).prefix(visible) {
+        for item in tabs.dropFirst(start).prefix(visible) {
+            let session = item.focused
+            let attention = item.sessions.contains(where: \.attention)
+            let title = session.destination.name + (item.sessions.count > 1 ? " · \(item.sessions.count)" : "")
             let width = max(102, size) - 5
-            let tab = top.put(Button(bg: session === current && launcher == nil ? .field : .line,
-                                     hint: session.destination.name + (session.attention ? ", needs attention" : "")) { [weak self] in
+            let tab = top.put(Button(bg: item === shown && launcher == nil ? .field : .line,
+                                     hint: title + (attention ? ", needs attention" : "")) { [weak self] in
                 self?.show(session)
             }, x, 10, width, 30)
             tab.put(symbol(session.ended ? "xmark.circle" : "terminal.fill", 12, session.ended ? .secondary : .ink), 8, 0, 18, 30)
-            if session.attention { tab.put(Surface(.systemRed, 4), 21, 5, 8, 8) }
-            tab.put(label(session.destination.name, 13, .medium), 31, 6, width - 58, 18)
+            if attention { tab.put(Surface(.systemRed, 4), 21, 5, 8, 8) }
+            tab.put(label(title, 13, .medium), 31, 6, width - 58, 18)
             top.put(Button(icon: "xmark", color: .secondary, hint: "Close \(session.destination.name)") { [weak self] in
-                self?.closeSession(session)
+                self?.closeTab(item)
             }, x + width - 26, 12, 24, 26)
             x += width + 5
         }
-        if visible < sessions.count {
-            let hidden = sessions.prefix(start) + sessions.dropFirst(start + visible)
-            let attention = hidden.contains(where: \.attention)
+        if visible < tabs.count {
+            let hidden = tabs.prefix(start) + tabs.dropFirst(start + visible)
+            let attention = hidden.contains { $0.sessions.contains(where: \.attention) }
             let more = top.put(Button(icon: "chevron.down", hint: attention ? "All sessions, needs attention" : "All sessions") { [weak self] in
                 self?.sessionMenu()
             }, x, 10, 32, 30)
@@ -232,6 +348,7 @@ final class Workspace: Surface, NSTextFieldDelegate {
         ChatSettingsView.present(in: window, chat: chat) { [weak self] chatSaved in
             guard let self else { return }
             setFrameSize(frame.size)
+            style()
             for session in sessions {
                 if chatSaved { session.chat?.settingsChanged() } else { session.chat?.sessionChanged() }
             }
@@ -481,7 +598,8 @@ final class Workspace: Surface, NSTextFieldDelegate {
         }
     }
 
-    @objc func find() {
+    @objc func find(_ sender: NSMenuItem) {
+        if let activeTerminal { return activeTerminal.performFindPanelAction(sender) }
         if store.hosts.isEmpty { newHost(); return }
         show(nil)
         window?.makeFirstResponder(search)
@@ -506,7 +624,7 @@ final class Workspace: Surface, NSTextFieldDelegate {
 
     private func detachTerminal() {
         current?.chat?.removeFromSuperview()
-        current?.terminal.removeFromSuperview()
+        for view in subviews where view is RemoteTerminal || view is Divider { view.removeFromSuperview() }
         terminalCard.removeFromSuperview()
         connection.removeFromSuperview()
         connectionSession = nil
@@ -519,13 +637,13 @@ final class Workspace: Surface, NSTextFieldDelegate {
         inspector?.hidePassword()
         detachTerminal()
         current = session
-        session?.attention = false
+        tab(of: session)?.focused = session!
+        (tab(of: session)?.sessions ?? [session].compactMap { $0 }).forEach { $0.attention = false }
         dashboard.isHidden = session != nil
         layer?.backgroundColor = (session == nil ? NSColor.line : .backdrop).cgColor
         if let session {
             session.terminal.frame = terminalFrame
             addSubview(terminalCard)
-            addSubview(session.terminal)
         }
         refresh()
         updateConnection()
@@ -535,8 +653,8 @@ final class Workspace: Surface, NSTextFieldDelegate {
     }
 
     func clearAttention() {
-        guard launcher == nil, let current, current.attention else { return }
-        current.attention = false
+        guard launcher == nil, let tab = tab(of: current), tab.sessions.contains(where: \.attention) else { return }
+        tab.sessions.forEach { $0.attention = false }
         renderTabs()
     }
 
@@ -564,7 +682,7 @@ final class Workspace: Surface, NSTextFieldDelegate {
         let reveal = changed && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         connection.isHidden = false
         addSubview(connection, positioned: .above, relativeTo: session.terminal)
-        connection.frame = terminalCard.frame
+        connection.frame = overlayFrame
         if session.failure != nil, window?.firstResponder === session.terminal { window?.makeFirstResponder(connection) }
         if reveal {
             let fade = CABasicAnimation(keyPath: "opacity")
@@ -624,22 +742,30 @@ final class Workspace: Surface, NSTextFieldDelegate {
         }
         recent.insert(destination, at: 0)
         recent = Array(recent.prefix(6))
-        let session = Session(destination: destination, frame: terminalFrame)
-        session.onExit = { [weak self] in self?.renderTabs(); self?.updateConnection() }
-        session.update = { [weak self] in self?.renderTabs(); self?.updateConnection() }
-        session.onAttention = { [weak self, weak session] in
-            guard let self, let session, !session.attention,
-                  !(NSApp.isActive && launcher == nil && current === session) else { return }
-            session.attention = true
-            renderTabs()
-        }
-        sessions.append(session)
+        let session = makeSession(destination, directory: current?.destination == .local ? current?.terminalDirectory : nil)
+        tabs.append(Tab(session))
         show(session)
         session.start()
     }
 
+    private func makeSession(_ destination: Destination, directory: String?) -> Session {
+        let session = Session(destination: destination, frame: terminalFrame, directory: directory)
+        session.onExit = { [weak self] in self?.renderTabs(); self?.updateConnection() }
+        session.update = { [weak self] in self?.renderTabs(); self?.updateConnection() }
+        session.onAttention = { [weak self, weak session] in
+            guard let self, let session, !session.attention,
+                  !(NSApp.isActive && launcher == nil && tab(of: session) === tab(of: current)) else { return }
+            session.attention = true
+            renderTabs()
+        }
+        session.onFocus = { [weak self, weak session] in
+            if let session { self?.focusPane(session) }
+        }
+        return session
+    }
+
     @objc func reconnect() {
-        guard launcher == nil, let current, current.ended else { return }
+        guard !dropdown.isKey, launcher == nil, let current, current.ended else { return }
         if case .ssh(let host, _) = current.destination {
             do {
                 try host.validate()
@@ -663,17 +789,30 @@ final class Workspace: Surface, NSTextFieldDelegate {
     }
 
     @objc func closeTab() {
-        if launcher != nil { show(current) }
+        if dropdown.isKey { dropdown.hide() }
+        else if launcher != nil { show(current) }
         else if let current { closeSession(current) }
         else { window?.performClose(nil) }
     }
 
     func closeSession(_ session: Session) {
-        guard let index = sessions.firstIndex(where: { $0 === session }) else { return }
-        sessions.remove(at: index)
+        guard let tab = tab(of: session), let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+        let visible = tab === self.tab(of: current)
+        if tab.sessions.count == 1 { tabs.remove(at: index) }
+        else {
+            tab.root.remove(session)
+            tab.zoomed = false
+            if tab.focused === session { tab.focused = tab.sessions[0] }
+        }
         session.finish()
         session.terminal.terminate()
-        if current === session { show(sessions.isEmpty ? nil : sessions[min(index, sessions.count - 1)]) }
+        if current === session { show(tabs.isEmpty ? nil : tabs[min(index, tabs.count - 1)].focused) }
+        else if visible && launcher == nil { refresh() }
         else { renderTabs() }
+    }
+
+    private func closeTab(_ tab: Tab) {
+        for session in tab.sessions where session !== tab.focused { closeSession(session) }
+        closeSession(tab.focused)
     }
 }

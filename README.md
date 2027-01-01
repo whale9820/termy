@@ -20,6 +20,8 @@ About 95 times smaller on disk and the download is 2 MB.
 - Host cards, tags, search and tabs, all on the keyboard
 - Passwords encrypted by Secure Enclave
 - Local and serial terminals
+- Splits, a quick terminal on a global shortcut, scrollback search and over 1,300 themes
+- GPU rendering with Kitty graphics and keyboard support for terminal games and image viewers
 - An (optionally agentic) AI agent that can run commands on the server
 - A [command line client](CLI.md) for macOS and Linux that share the same host format
 - Updates from GitHub, installed only when you say yes

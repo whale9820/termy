@@ -123,6 +123,109 @@ struct AppCheck {
     }
 
     @MainActor
+    static func splits() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "termy-split-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        setenv("SHELL", "/bin/sh", 1)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 800), styleMask: .borderless, backing: .buffered, defer: false)
+        let workspace = Workspace(try Store(file: folder.appending(path: "hosts.json")))
+        window.contentView = workspace
+        workspace.start(.local)
+        let first = workspace.sessions[0]
+        workspace.split(vertical: true)
+        let second = workspace.current!
+        workspace.split(vertical: false)
+        let third = workspace.current!
+        let all = workspace.sessions
+        defer { Session.closeAll(all) }
+        precondition(all.count == 3 && all[0] === first && all[1] === second && all[2] === third, "splitting keeps pane order")
+        for size in [NSSize(width: 1400, height: 800), NSSize(width: 880, height: 590)] {
+            workspace.setFrameSize(size)
+            let area = workspace.terminalCard.frame, frames = all.map(\.terminal.frame)
+            precondition(frames.allSatisfy { area.contains($0) && $0.width > 50 && $0.height > 50 }, "panes stay inside the card")
+            precondition(frames[0].maxX < frames[1].minX && frames[1].maxY < frames[2].minY, "panes do not overlap")
+        }
+        workspace.nextPane()
+        precondition(workspace.current === first && window.firstResponder === first.terminal, "cycling focuses the next pane")
+        workspace.zoomPane()
+        precondition(second.terminal.superview == nil && first.terminal.frame == workspace.terminalCard.frame.insetBy(dx: 14, dy: 12), "zoom fills the card")
+        workspace.zoomPane()
+        precondition(all.allSatisfy { $0.terminal.superview === workspace }, "unzoom restores the panes")
+        workspace.closeTab()
+        precondition(workspace.sessions.count == 2 && workspace.current === second && first.terminal.superview == nil, "closing a pane keeps the tab")
+        workspace.show(nil)
+        precondition(!workspace.subviews.contains { $0 is RemoteTerminal || $0 is Divider }, "leaving a tab removes its panes")
+        workspace.show(third)
+        workspace.closeTab()
+        workspace.closeTab()
+        precondition(workspace.sessions.isEmpty && workspace.current == nil, "closing the last pane closes the tab")
+    }
+
+    @MainActor
+    static func terminalFeatures() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "termy-features-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let themes = Theme.load(URL(fileURLWithPath: "Assets/Themes.txt"))
+        precondition(themes.count > 1000 && Set(themes.map(\.name)).count == themes.count, "every theme loads once")
+        precondition(themes.first { $0.name == "Dracula" }!.colors.prefix(2) == [0x282a36, 0xf8f8f2], "themes keep their colors")
+
+        let home = getenv("HOME").map { String(cString: $0) }!
+        defer { setenv("HOME", home, 1) }
+        setenv("HOME", folder.path, 1)
+        try Data("USER_ENV=loaded\n".utf8).write(to: folder.appending(path: ".zshenv"))
+        try Data("PS1='ready> '\nprecmd_functions=()\nprecmd() { :; }\n".utf8).write(to: folder.appending(path: ".zshrc"))
+        try Data("autoload -Uz add-zsh-hook\n".utf8).write(to: folder.appending(path: ".zprofile"))
+        setenv("SHELL", "/bin/zsh", 1)
+        Session.zshIntegration = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appending(path: "Assets/zsh")
+        func shell(_ settings: String) -> Session {
+            try! Data(settings.utf8).write(to: folder.appending(path: ".zshrc"))
+            let session = Session(destination: .local, frame: NSRect(x: 0, y: 0, width: 900, height: 200), directory: folder.path)
+            session.start()
+            wait("zsh shows its prompt") { rows(session).contains { $0.hasPrefix("ready>") } }
+            return session
+        }
+        func rows(_ session: Session) -> [String] { session.terminal.terminalContentSnapshot(region: .all, buffer: .normal)!.rows.map(\.text) }
+        let zsh = shell("PS1='ready> '\n")
+        defer { zsh.finish(); zsh.terminal.terminate() }
+        zsh.terminal.send(txt: "echo \"$USER_ENV-${ZDOTDIR-unset}-$TERM_PROGRAM-$PWD:t\"; seq 1 40\n")
+        wait("the command finishes") { rows(zsh).filter { $0.hasPrefix("ready>") }.count == 2 }
+        precondition(rows(zsh).contains { $0.hasPrefix("loaded-unset-Termy-") }, "the user's zsh files load as usual: \(rows(zsh).prefix(4))")
+        wait("prompts are marked") { zsh.terminal.previousSemanticPromptRow() == 0 }
+        precondition(zsh.terminal.selectSemanticCommandOutput(), "the last output can be selected")
+
+        let image = folder.appending(path: "image.sh"), result = folder.appending(path: "result")
+        let program = """
+        import os, sys, termios, tty, tempfile, base64, select
+        tty.setraw(0)
+        def ask(control, payload):
+            os.write(1, b"\\x1b_G" + control + b";" + base64.b64encode(payload) + b"\\x1b\\\\")
+            reply = b""
+            while not reply.endswith(b"\\x1b\\\\") and select.select([0], [], [], 10)[0]: reply += os.read(0, 4096)
+            return reply
+        fd, path = tempfile.mkstemp(prefix="tty-graphics-protocol")
+        os.write(fd, b"\\x20\\x40\\x80\\xff" * (2880 * 1600))
+        replies = [ask(b"a=T,f=32,s=2880,v=1600,i=7,t=t", path.encode()), ask(b"a=p,i=7", b"")]
+        os.write(1, b"\\x1b[>11u\\x1b[?u")
+        keys = os.read(0, 100)
+        open("\(result.path).part", "wb").write(b"|".join(replies + [keys]))
+        os.rename("\(result.path).part", "\(result.path)")
+        """
+        let script = folder.appending(path: "image.py")
+        try Data(program.utf8).write(to: script)
+        try Data("#!/bin/sh\nexec /usr/bin/python3 '\(script.path)'\n".utf8).write(to: image)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: image.path)
+        setenv("SHELL", image.path, 1)
+        let viewer = Session(destination: .local, frame: NSRect(x: 0, y: 0, width: 1440, height: 800))
+        defer { viewer.finish(); viewer.terminal.terminate() }
+        viewer.start()
+        wait("the image program gets its replies") { FileManager.default.fileExists(atPath: result.path) }
+        let reply = String(decoding: try Data(contentsOf: result), as: UTF8.self)
+        precondition(reply.components(separatedBy: ";OK").count == 3 && reply.contains("[?11u"),
+                     "a Retina frame stays stored and key releases can be reported: \(reply.debugDescription)")
+    }
+
+    @MainActor
     static func main() throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let defaults = UserDefaults.standard
@@ -213,6 +316,8 @@ struct AppCheck {
         local.finish()
         defaults.removeObject(forKey: "chatActionsExpanded")
         try hosts()
+        try splits()
+        try terminalFeatures()
         let skillHome = FileManager.default.temporaryDirectory.appending(path: "termy-skill-ui-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: skillHome) }
         try FileManager.default.createDirectory(at: skillHome, withIntermediateDirectories: true)

@@ -75,6 +75,8 @@ enum Destination: Equatable {
 final class Session: TerminalViewDelegate {
     let destination: Destination
     let terminal: RemoteTerminal
+    private let directory: String?
+    static var zshIntegration = Bundle.main.resourceURL?.appending(path: "zsh")
     private(set) var controlPath = ""
     private static var controlPaths: Set<String> = []
     private(set) var harness: AgentHarness?
@@ -89,6 +91,7 @@ final class Session: TerminalViewDelegate {
     var promptVisible = false
     var attention = false
     var onAttention: (() -> Void)?
+    var onFocus: (() -> Void)?
     var onExit: (() -> Void)?
     var update: (() -> Void)?
     private var monitor: DispatchSourceFileSystemObject?
@@ -105,17 +108,42 @@ final class Session: TerminalViewDelegate {
         return connecting && (failure != nil || !promptVisible)
     }
 
-    init(destination: Destination, frame: NSRect) {
+    init(destination: Destination, frame: NSRect, directory: String? = nil) {
         self.destination = destination
-        terminal = RemoteTerminal(frame: frame, font: .monospacedSystemFont(ofSize: 14, weight: .regular),
-                                  options: TerminalOptions(scrollback: 20_000))
-        terminal.nativeBackgroundColor = .terminal
-        terminal.nativeForegroundColor = .ink
+        self.directory = directory
+        let local = destination == .local
+        let graphics = KittyGraphicsConfiguration(
+            storageLimitBytesPerScreen: 320_000_000,
+            localMediaPolicy: local ? [.temporaryFiles, .sharedMemory] : [],
+            trustedTemporaryDirectory: local ? URL(fileURLWithPath: NSTemporaryDirectory()) : nil)
+        terminal = RemoteTerminal(frame: frame, font: Preferences.terminalFont,
+                                  options: TerminalOptions(scrollback: 20_000, kittyGraphics: graphics))
         terminal.terminalDelegate = self
         terminal.session = self
         terminal.linkHighlightMode = .hover
         terminal.linkUnderlineColor = .blueAccent
         terminal.registerForDraggedTypes([.fileURL, .string])
+        if Theme.current != nil { style() }
+        else {
+            terminal.nativeBackgroundColor = .terminal
+            terminal.nativeForegroundColor = .ink
+        }
+    }
+
+    func style() {
+        let theme = Theme.current
+        terminal.nativeBackgroundColor = .terminalBackground
+        terminal.nativeForegroundColor = theme?.foreground ?? .ink
+        terminal.caretColor = theme?.cursor ?? .selectedControlColor
+        terminal.caretTextColor = theme?.cursorText
+        terminal.selectedTextBackgroundColor = theme?.selection ?? NSColor(0x00a6b2)
+        terminal.selectedTextForegroundColor = theme?.selectionText ?? .black
+        terminal.installColors(theme?.palette.map {
+            SwiftTerm.Color(red8: UInt16($0 >> 16), green8: UInt16($0 >> 8 & 255), blue8: UInt16($0 & 255))
+        } ?? SwiftTerm.Color.defaultInstalledColors)
+        terminal.updateColorScheme(theme?.isLight == true ? .light : .dark)
+        if terminal.font != Preferences.terminalFont { terminal.font = Preferences.terminalFont }
+        terminal.updateRenderer()
     }
 
     func start() {
@@ -198,6 +226,7 @@ final class Session: TerminalViewDelegate {
         update = nil
         onExit = nil
         onAttention = nil
+        onFocus = nil
     }
 
     static func closeAll(_ sessions: [Session]) {
@@ -246,6 +275,10 @@ final class Session: TerminalViewDelegate {
 
     private func launch() {
         var environment = Terminal.getEnvironmentVariables()
+        environment.append("TERM_PROGRAM=Termy")
+        if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+            environment.append("TERM_PROGRAM_VERSION=" + version)
+        }
         if let socket = ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"] {
             environment.append("SSH_AUTH_SOCK=" + socket)
         }
@@ -263,9 +296,13 @@ final class Session: TerminalViewDelegate {
             armDeadline()
         case .local:
             let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-            environment += ["SHELL=" + shell, "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"]
+            environment += ["SHELL=" + shell, "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR=" + NSTemporaryDirectory()]
+            if Preferences.shellIntegration, shell.hasSuffix("/zsh"), let folder = Self.zshIntegration,
+               FileManager.default.isReadableFile(atPath: folder.appending(path: ".zshenv").path) {
+                environment.append("ZDOTDIR=" + folder.path)
+            }
             terminal.startProcess(executable: shell, args: ["-l"], environment: environment,
-                                  currentDirectory: FileManager.default.homeDirectoryForCurrentUser.path)
+                                  currentDirectory: directory ?? FileManager.default.homeDirectoryForCurrentUser.path)
         case .serial(let device, let baud):
             terminal.startProcess(executable: "/usr/bin/cu", args: ["-l", "/dev/" + device, "-s", String(baud), "dir"],
                                   environment: environment)
@@ -534,6 +571,7 @@ final class RemoteTerminal: LocalProcessTerminalView {
     private var hoveredLink: String?
     private var hintQueued = false
     private var hintMonitor: Any?
+    private var zoom: CGFloat = 1
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -541,8 +579,11 @@ final class RemoteTerminal: LocalProcessTerminalView {
         hintMonitor = nil
         linkHint.removeFromSuperview()
         guard window != nil else { return }
+        updateRenderer()
         hintMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .flagsChanged, .scrollWheel, .leftMouseDown, .rightMouseDown, .mouseExited]) { [weak self] event in
             guard let self, event.window === window || event.type == .flagsChanged else { return event }
+            if event.type == .leftMouseDown || event.type == .rightMouseDown, superview != nil,
+               bounds.contains(convert(event.locationInWindow, from: nil)) { session?.onFocus?() }
             switch event.type {
             case .flagsChanged:
                 if linkHint.superview != nil { hoveredLink = linkHint.link }
@@ -552,6 +593,24 @@ final class RemoteTerminal: LocalProcessTerminalView {
             }
             return event
         }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        rescale()
+    }
+
+    func rescale(_ zoom: CGFloat? = nil) {
+        self.zoom = zoom ?? self.zoom
+        let scale = self.zoom == 1 ? nil : window.map { $0.backingScaleFactor * self.zoom }
+        if metalScaleFactorOverride != scale { metalScaleFactorOverride = scale }
+    }
+
+    func updateRenderer() {
+        guard window != nil, isUsingMetalRenderer != Preferences.gpu else { return }
+        rescale()
+        do { try setUseMetal(Preferences.gpu) }
+        catch { NSLog("Termy: GPU rendering is unavailable: \(error)") }
     }
 
     override func pointerShowsHand(overLink link: String, isExplicit: Bool) -> Bool {

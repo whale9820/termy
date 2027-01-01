@@ -17,6 +17,30 @@ enum Preferences {
         get { UserDefaults.standard.object(forKey: "checkUpdates") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "checkUpdates") }
     }
+    static var theme: String {
+        get { UserDefaults.standard.string(forKey: "theme") ?? Theme.standard }
+        set { UserDefaults.standard.set(newValue, forKey: "theme") }
+    }
+    static var font: String {
+        get { UserDefaults.standard.string(forKey: "terminalFont") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "terminalFont") }
+    }
+    static var terminalFont: NSFont {
+        let system = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+        return font.isEmpty ? system : NSFontManager.shared.font(withFamily: font, traits: [], weight: 5, size: 14) ?? system
+    }
+    static var gpu: Bool {
+        get { UserDefaults.standard.object(forKey: "gpuRendering") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "gpuRendering") }
+    }
+    static var quickTerminal: Bool {
+        get { UserDefaults.standard.bool(forKey: "quickTerminal") }
+        set { UserDefaults.standard.set(newValue, forKey: "quickTerminal") }
+    }
+    static var shellIntegration: Bool {
+        get { UserDefaults.standard.object(forKey: "shellIntegration") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "shellIntegration") }
+    }
     static var shareScreen: Bool {
         get { UserDefaults.standard.bool(forKey: "chatShareScreen") }
         set { UserDefaults.standard.set(newValue, forKey: "chatShareScreen") }
@@ -43,6 +67,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
     private let rule = Surface(.line)
     private let codeify = Surface()
     private let generalPage = Surface()
+    let terminalPage = Surface()
     let skillPage = Surface()
     let skillList = Surface()
     private lazy var skillScroll = scrolling(skillList)
@@ -52,10 +77,16 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
     private let share = NSSwitch()
     private let separate = NSSwitch()
     private let updates = NSSwitch()
+    let themes = NSPopUpButton()
+    private let fonts = NSPopUpButton()
+    private let gpu = NSSwitch()
+    private let integration = NSSwitch()
+    private let quickTerminal = NSSwitch()
     private var zoom = Preferences.zoom
     private var chatVisited = false
     private var chatSaved = false
     private lazy var generalRow = Button(radius: 6, hint: "General") { [weak self] in self?.showGeneral() }
+    private lazy var terminalRow = Button(radius: 6, hint: "Terminal") { [weak self] in self?.showTerminal() }
     private lazy var skillRow = Button(radius: 6, hint: "Termy Skill") { [weak self] in self?.showSkills() }
     lazy var installAllSkills = Button("Install all", bg: .blueAccent, radius: 6, hint: "Install Termy skill in all folders") { [weak self] in self?.installAllSkillTargets() }
     lazy var uninstallAllSkills = Button("Uninstall all", bg: .field, radius: 6, hint: "Uninstall Termy skill from all folders") { [weak self] in self?.uninstallAllSkillTargets() }
@@ -103,7 +134,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         self.skillInstaller = skillInstaller
         super.init(.canvas)
         let presets = ChatSettings.presets
-        let height = max(532, CGFloat(301 + presets.count * 33))
+        let height = max(532, CGFloat(334 + presets.count * 33))
         frame.size = NSSize(width: 578, height: height)
         put(sidebar, 0, 0, 162, height)
         put(Surface(.line), 162, 0, 1, height)
@@ -111,15 +142,18 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         sidebar.put(generalRow, 8, 46, 146, 31)
         generalRow.put(symbol("slider.horizontal.3", 13), 9, 0, 19, 31)
         generalRow.put(settingLabel("General", 13, .regular), 36, 6, 96, 20)
-        sidebar.put(skillRow, 8, 79, 146, 31)
+        sidebar.put(terminalRow, 8, 79, 146, 31)
+        terminalRow.put(symbol("terminal", 13), 9, 0, 19, 31)
+        terminalRow.put(settingLabel("Terminal", 13, .regular), 36, 6, 96, 20)
+        sidebar.put(skillRow, 8, 112, 146, 31)
         skillRow.put(symbol("sparkles", 13), 9, 0, 19, 31)
         skillRow.put(settingLabel("Termy Skill", 13, .regular), 36, 6, 96, 20)
         let subscriptions = presets.prefix { Subscription(rawValue: $0.url) != nil }.count
-        sidebar.put(settingLabel("Subscriptions", 11, .medium, .secondary), 17, 123, 130, 17)
-        sidebar.put(settingLabel("API providers", 11, .medium, .secondary), 17, CGFloat(155 + subscriptions * 33), 130, 17)
+        sidebar.put(settingLabel("Subscriptions", 11, .medium, .secondary), 17, 156, 130, 17)
+        sidebar.put(settingLabel("API providers", 11, .medium, .secondary), 17, CGFloat(188 + subscriptions * 33), 130, 17)
         let active = saved.map { selected in presets.firstIndex { $0.url == selected.baseURL } ?? presets.count - 1 }
         for (index, preset) in presets.enumerated() {
-            let y = 143 + index * 33 + (index >= subscriptions ? 32 : 0)
+            let y = 176 + index * 33 + (index >= subscriptions ? 32 : 0)
             let row = sidebar.put(Button(radius: 6, hint: preset.name) { [weak self] in self?.select(index) },
                                   8, CGFloat(y), 146, 31)
             if !preset.url.isEmpty,
@@ -144,6 +178,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         put(title, 184, 15, 372, 26)
         put(chatPage, 184, 52, 372, height - 110)
         put(generalPage, 184, 52, 372, height - 110)
+        put(terminalPage, 184, 52, 372, height - 110)
         put(skillPage, 184, 52, 372, height - 110)
         chatPage.put(apiPage, 0, 0, 372, 170)
         apiPage.put(settingLabel("Base URL", 13, .medium), 0, 4, 200, 19)
@@ -213,6 +248,30 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         updates.setAccessibilityLabel("Check for updates")
         generalPage.put(updates, 334, 276, 38, 24)
 
+        themes.addItem(withTitle: Theme.standard)
+        themes.selectItem(at: 0)
+        fonts.addItem(withTitle: "System")
+        terminalPage.put(settingLabel("Theme", 13, .medium), 0, 18, 120, 20)
+        terminalPage.put(themes, 132, 14, 240, 27)
+        terminalPage.put(settingLabel("Font", 13, .medium), 0, 58, 120, 20)
+        terminalPage.put(fonts, 132, 54, 240, 27)
+        themes.setAccessibilityLabel("Theme")
+        fonts.setAccessibilityLabel("Font")
+        for (index, (title, detail, control, on)) in [
+            ("GPU rendering", "Draw terminals with Metal.", gpu, Preferences.gpu),
+            ("Shell integration", "Mark prompts in new local zsh tabs.", integration, Preferences.shellIntegration),
+            ("Quick terminal", "Press ⌃` in any app to drop down a terminal.", quickTerminal, Preferences.quickTerminal)
+        ].enumerated() {
+            let y = CGFloat(100 + index * 70)
+            terminalPage.put(Surface(.line), 0, y, 372, 1)
+            terminalPage.put(settingLabel(title, 13, .medium), 0, y + 14, 300, 20)
+            terminalPage.put(settingLabel(detail, 12, .regular, .secondary), 0, y + 34, 328, 18)
+            control.state = on ? .on : .off
+            control.controlSize = .small
+            control.setAccessibilityLabel(title)
+            terminalPage.put(control, 334, y + 20, 38, 24)
+        }
+
         let skillIntro = settingLabel("Install the Termy CLI skill so AI agents use the termy command by default when you mention Termy.", 12, .regular, .secondary)
         skillIntro.lineBreakMode = .byWordWrapping
         skillIntro.cell?.wraps = true
@@ -253,7 +312,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
     }
 
     private func highlightSidebar(_ selected: Button) {
-        for row in [generalRow, skillRow] + rows {
+        for row in [generalRow, terminalRow, skillRow] + rows {
             let active = row === selected
             row.background = active ? .field : .clear
             row.outline(active ? .blueAccent : .clear, 1)
@@ -265,6 +324,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         window?.makeFirstResponder(nil)
         chatPage.isHidden = true
         generalPage.isHidden = false
+        terminalPage.isHidden = true
         skillPage.isHidden = true
         title.stringValue = "General"
         key.hideSecret()
@@ -272,10 +332,32 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         highlightSidebar(generalRow)
     }
 
+    func showTerminal() {
+        window?.makeFirstResponder(nil)
+        chatPage.isHidden = true
+        generalPage.isHidden = true
+        terminalPage.isHidden = false
+        skillPage.isHidden = true
+        title.stringValue = "Terminal"
+        key.hideSecret()
+        resetTest()
+        highlightSidebar(terminalRow)
+        guard themes.numberOfItems == 1 else { return }
+        themes.addItems(withTitles: Theme.load().map(\.name))
+        themes.selectItem(withTitle: Preferences.theme)
+        if themes.indexOfSelectedItem < 0 { themes.selectItem(at: 0) }
+        let manager = NSFontManager.shared
+        let families = Set((manager.availableFontNames(with: .fixedPitchFontMask) ?? []).compactMap { NSFont(name: $0, size: 14)?.familyName })
+        fonts.addItems(withTitles: families.filter { !$0.hasPrefix(".") }.sorted())
+        fonts.selectItem(withTitle: Preferences.font)
+        if fonts.indexOfSelectedItem < 0 { fonts.selectItem(at: 0) }
+    }
+
     func showSkills() {
         window?.makeFirstResponder(nil)
         chatPage.isHidden = true
         generalPage.isHidden = true
+        terminalPage.isHidden = true
         skillPage.isHidden = false
         title.stringValue = "Termy Skill"
         key.hideSecret()
@@ -443,6 +525,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         chatVisited = true
         chatPage.isHidden = false
         generalPage.isHidden = true
+        terminalPage.isHidden = true
         skillPage.isHidden = true
         subscription = Subscription(rawValue: preset.url)
         apiPage.isHidden = subscription != nil
@@ -602,6 +685,13 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
             if chatVisited { try draft.save(key: key.change?.trimmed ?? "", remove: removingKey) }
             chatSaved = chatVisited
             Preferences.zoom = zoom
+            if themes.numberOfItems > 1 {
+                Preferences.theme = themes.titleOfSelectedItem ?? Theme.standard
+                Preferences.font = fonts.indexOfSelectedItem > 0 ? fonts.titleOfSelectedItem ?? "" : ""
+            }
+            Preferences.gpu = gpu.state == .on
+            Preferences.shellIntegration = integration.state == .on
+            Preferences.quickTerminal = quickTerminal.state == .on
             Preferences.shareScreen = share.state == .on
             Preferences.separateShell = separate.state == .on
             Preferences.checkUpdates = updates.state == .on

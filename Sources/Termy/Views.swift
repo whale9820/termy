@@ -7,6 +7,7 @@ extension NSColor {
     }
     static let backdrop = NSColor(0x10121d)
     static let terminal = NSColor(0x181a29)
+    static var terminalBackground: NSColor { Theme.current?.background ?? .terminal }
     static let canvas = NSColor(0x1e2032)
     static let panel = NSColor(0x282b3c)
     static let line = NSColor(0x343747)

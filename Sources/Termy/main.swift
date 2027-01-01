@@ -1,8 +1,11 @@
 import AppKit
+import Carbon.HIToolbox
 
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var window: NSWindow!
     var workspace: Workspace!
+    private var secureInput = false
+    private var secureInputActive = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do { workspace = try Workspace(Store(file: Store.location)) }
@@ -45,11 +48,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for (title, action, key) in [
             ("New Host", #selector(Workspace.newHost), "n"),
             ("Save Host", #selector(Workspace.saveHost), "s"),
-            ("Find Host", #selector(Workspace.find), "f"),
             ("New Tab", #selector(Workspace.newTab), "t"),
             ("Quick Connect", #selector(Workspace.newTab), "k"),
             ("Jump to Tab", #selector(Workspace.jumpToTab), "j"),
             ("Toggle AI Chat", #selector(Workspace.toggleChat), "i"),
+            ("Split Right", #selector(Workspace.splitRight), "d"),
+            ("Split Down", #selector(Workspace.splitDown), "D"),
             ("Reconnect", #selector(Workspace.reconnect), "r"),
             ("Close Tab", #selector(Workspace.closeTab), "w")
         ] {
@@ -60,12 +64,50 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let action = title == "Select All" ? "selectAll:" : title.lowercased() + ":"
             edit.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key)
         }
+        edit.addItem(.separator())
+        for (title, action, key, tag) in [("Find", #selector(Workspace.find), "f", 1), ("Find Next", #selector(Workspace.findNext), "g", 2),
+                                          ("Find Previous", #selector(Workspace.findNext), "G", 3)] {
+            let item = edit.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.target = workspace
+            item.tag = tag
+        }
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Secure Keyboard Entry", action: #selector(toggleSecureInput), keyEquivalent: "").target = self
+        let terminal = section("Terminal")
+        let up = String(UnicodeScalar(NSUpArrowFunctionKey)!), down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        for (title, action, key, modifiers) in [
+            ("Next Pane", #selector(Workspace.nextPane), "]", NSEvent.ModifierFlags.command),
+            ("Previous Pane", #selector(Workspace.previousPane), "[", .command),
+            ("Zoom Pane", #selector(Workspace.zoomPane), "\r", [.command, .shift]),
+            ("Previous Prompt", #selector(Workspace.previousPrompt), up, .command),
+            ("Next Prompt", #selector(Workspace.nextPrompt), down, .command),
+            ("Select Last Command Output", #selector(Workspace.selectOutput), "A", [.command, .shift])
+        ] {
+            let item = terminal.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = modifiers
+            item.target = workspace
+        }
         NSApp.mainMenu = menu
+        workspace.dropdown.register()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    @objc func toggleSecureInput(_ sender: NSMenuItem) {
+        secureInput.toggle()
+        sender.state = secureInput ? .on : .off
+        updateSecureInput(active: true)
+    }
+
+    private func updateSecureInput(active: Bool) {
+        let wanted = secureInput && active
+        guard wanted != secureInputActive else { return }
+        secureInputActive = wanted
+        if wanted { EnableSecureEventInput() } else { DisableSecureEventInput() }
+    }
+
     func applicationDidBecomeActive(_ notification: Notification) {
+        updateSecureInput(active: true)
         workspace?.clearAttention()
         workspace?.reload()
         workspace?.updater.poll()
@@ -73,6 +115,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidResignActive(_ notification: Notification) {
         workspace?.inspector?.hidePassword()
+        updateSecureInput(active: false)
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -87,11 +130,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let workspace else { return .terminateNow }
         guard workspace.canDiscard() else { return .terminateCancel }
-        if workspace.sessions.contains(where: { !$0.ended }) && !confirm("Quit Termy?", "This closes all active terminal sessions.", "Quit") {
+        if (workspace.sessions + [workspace.dropdown.session].compactMap { $0 }).contains(where: { !$0.ended }) && !confirm("Quit Termy?", "This closes all active terminal sessions.", "Quit") {
             return .terminateCancel
         }
         window.orderOut(nil)
-        Session.closeAll(workspace.sessions)
+        Session.closeAll(workspace.sessions + [workspace.dropdown.session].compactMap { $0 })
         return .terminateNow
     }
 }
