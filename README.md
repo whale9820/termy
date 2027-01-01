@@ -4,14 +4,14 @@
 
 A native macOS SSH manager that used **21 MB of RAM** in an idle test.
 
-| | Termy | [Termius](https://termius.com/download/macos) | [Ghostty](https://ghostty.org/download) |
+| | Termy | Termius | Ghostty |
 | --- | --- | --- | --- |
 | App size | **4.85 MB** | 444.08 MB | 67.30 MB |
 | Download size | **2.16 MB** | 191.58 MB | 34.08 MB |
 | Idle memory | **21 MB** | 544 MB | 135 MB |
 | Processes at idle | **1** | 7 | 1 |
 | Idle CPU | **<0.01%** | 0.71% | <0.01% |
-| Built with | Swift and AppKit | Electron | [Zig and Swift](https://ghostty.org/docs/about) |
+| Built with | Swift and AppKit | Electron | Zig and Swift |
 
 Termy’s app bundle is about 1/92 the size of Termius and 1/14 the size of Ghostty. Sizes use decimal MB. Termy 1.33.1 and Termius 10.4.1 are Apple Silicon builds. Ghostty 1.4.0 is universal.
 
