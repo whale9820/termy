@@ -177,6 +177,8 @@ final class Workspace: Surface, NSTextFieldDelegate {
 
     func renderTabs() {
         top.subviews = []
+        let waiting = sessions.filter(\.attention).count
+        NSApp.dockTile.badgeLabel = waiting == 0 ? nil : String(waiting)
         top.put(Button("Hosts", icon: "server.rack", bg: current == nil && launcher == nil ? .field : .line) { [weak self] in self?.show(nil) }, 83, 10, 108, 30)
         let terminal = current != nil && launcher == nil
         let available = max(0, bounds.width - 271 - (launcher == nil ? 0 : 245) - (terminal ? 44 : 0))
@@ -186,10 +188,12 @@ final class Workspace: Surface, NSTextFieldDelegate {
         var x: CGFloat = 197
         for session in sessions.dropFirst(start).prefix(visible) {
             let width = max(102, size) - 5
-            let tab = top.put(Button(bg: session === current && launcher == nil ? .field : .line, hint: session.destination.name) { [weak self] in
+            let tab = top.put(Button(bg: session === current && launcher == nil ? .field : .line,
+                                     hint: session.destination.name + (session.attention ? ", needs attention" : "")) { [weak self] in
                 self?.show(session)
             }, x, 10, width, 30)
             tab.put(symbol(session.ended ? "xmark.circle" : "terminal.fill", 12, session.ended ? .secondary : .ink), 8, 0, 18, 30)
+            if session.attention { tab.put(Surface(.systemRed, 4), 21, 5, 8, 8) }
             tab.put(label(session.destination.name, 13, .medium), 31, 6, width - 58, 18)
             top.put(Button(icon: "xmark", color: .secondary, hint: "Close \(session.destination.name)") { [weak self] in
                 self?.closeSession(session)
@@ -197,7 +201,12 @@ final class Workspace: Surface, NSTextFieldDelegate {
             x += width + 5
         }
         if visible < sessions.count {
-            top.put(Button(icon: "chevron.down", hint: "All sessions") { [weak self] in self?.sessionMenu() }, x, 10, 32, 30)
+            let hidden = sessions.prefix(start) + sessions.dropFirst(start + visible)
+            let attention = hidden.contains(where: \.attention)
+            let more = top.put(Button(icon: "chevron.down", hint: attention ? "All sessions, needs attention" : "All sessions") { [weak self] in
+                self?.sessionMenu()
+            }, x, 10, 32, 30)
+            if attention { more.put(Surface(.systemRed, 4), 22, 4, 8, 8) }
             x += 34
         }
         if launcher != nil {
@@ -251,6 +260,7 @@ final class Workspace: Surface, NSTextFieldDelegate {
             let item = menu.addItem(withTitle: session.destination.name, action: #selector(selectTab), keyEquivalent: "")
             item.target = self
             item.tag = index
+            if session.attention { item.badge = NSMenuItemBadge(string: "●") }
         }
         menu.popUp(positioning: nil, at: NSPoint(x: bounds.width - 80, y: 42), in: top)
     }
@@ -509,6 +519,7 @@ final class Workspace: Surface, NSTextFieldDelegate {
         inspector?.hidePassword()
         detachTerminal()
         current = session
+        session?.attention = false
         dashboard.isHidden = session != nil
         layer?.backgroundColor = (session == nil ? NSColor.line : .backdrop).cgColor
         if let session {
@@ -521,6 +532,12 @@ final class Workspace: Surface, NSTextFieldDelegate {
         window?.makeFirstResponder(session?.terminal ?? grid)
         if let session { session.terminal.arrive(duration: 0.15) }
         else { dashboard.arrive(x: -10) }
+    }
+
+    func clearAttention() {
+        guard launcher == nil, let current, current.attention else { return }
+        current.attention = false
+        renderTabs()
     }
 
     func updateConnection() {
@@ -610,6 +627,12 @@ final class Workspace: Surface, NSTextFieldDelegate {
         let session = Session(destination: destination, frame: terminalFrame)
         session.onExit = { [weak self] in self?.renderTabs(); self?.updateConnection() }
         session.update = { [weak self] in self?.renderTabs(); self?.updateConnection() }
+        session.onAttention = { [weak self, weak session] in
+            guard let self, let session, !session.attention,
+                  !(NSApp.isActive && launcher == nil && current === session) else { return }
+            session.attention = true
+            renderTabs()
+        }
         sessions.append(session)
         show(session)
         session.start()

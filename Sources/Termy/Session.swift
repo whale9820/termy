@@ -87,6 +87,8 @@ final class Session: TerminalViewDelegate {
     private(set) var changedKey: String?
     var stage = ""
     var promptVisible = false
+    var attention = false
+    var onAttention: (() -> Void)?
     var onExit: (() -> Void)?
     var update: (() -> Void)?
     private var monitor: DispatchSourceFileSystemObject?
@@ -195,6 +197,7 @@ final class Session: TerminalViewDelegate {
         terminal.setProcessOutputHandler(nil)
         update = nil
         onExit = nil
+        onAttention = nil
     }
 
     static func closeAll(_ sessions: [Session]) {
@@ -513,6 +516,11 @@ final class Session: TerminalViewDelegate {
         terminal.sizeChanged(source: source, newCols: newCols, newRows: newRows)
     }
     func scrolled(source: TerminalView, position: Double) {}
+    func bell(source: TerminalView, style: BellStyle) {
+        if style.playsSound { bell(source: source) }
+        onAttention?()
+    }
+    func notification(source: TerminalView, title: String, body: String) { onAttention?() }
     func setTerminalTitle(source: TerminalView, title: String) {}
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
         if case .ssh = destination { reportedDirectory = directory }

@@ -84,6 +84,27 @@ struct AppCheck {
         precondition(workspace.connection.superview === workspace && workspace.connection.frame == card.frame, "the connection screen covers the card")
         workspace.show(nil)
         precondition(card.superview == nil && session.terminal.superview == nil && workspace.connection.superview == nil, "the card leaves with its terminal")
+        setenv("SHELL", "/bin/sh", 1)
+        workspace.start(.local)
+        workspace.start(.local)
+        let tabs = workspace.sessions
+        defer { Session.closeAll(tabs) }
+        func dots() -> Int { workspace.top.subviews.flatMap(\.subviews).filter { ($0 as? Surface)?.frame.width == 8 }.count }
+        for tab in tabs { tab.terminal.bellStyle = .visual }
+        tabs[0].terminal.feed(text: "\u{07}")
+        wait("a bell marks its background tab") { tabs[0].attention && !tabs[1].attention && dots() == 1 }
+        workspace.show(tabs[0])
+        precondition(!tabs[0].attention && dots() == 0, "showing a tab clears its mark")
+        tabs[1].terminal.feed(text: "\u{1b}]9;Done\u{07}")
+        wait("a notification marks its background tab") { tabs[1].attention && dots() == 1 }
+        workspace.setFrameSize(NSSize(width: 380, height: 590))
+        precondition(dots() == 1, "the session menu shows marks of hidden tabs")
+        workspace.closeSession(tabs[1])
+        precondition(dots() == 0, "closing a tab drops its mark")
+        tabs[0].onAttention?()
+        precondition(dots() == 1, "a bell marks the current tab while Termy is inactive")
+        workspace.clearAttention()
+        precondition(dots() == 0, "returning to Termy clears the current tab's mark")
     }
 
     @MainActor

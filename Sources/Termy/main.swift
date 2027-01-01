@@ -66,6 +66,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        workspace?.clearAttention()
         workspace?.reload()
         workspace?.updater.poll()
     }
