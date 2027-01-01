@@ -15,7 +15,7 @@ A native macOS SSH manager that used **21 MB of RAM** in an idle test.
 
 Termy’s app bundle is about 1/92 the size of Termius and 1/14 the size of Ghostty. Sizes use decimal MB. Termy 1.33.1 and Termius 10.4.1 are Apple Silicon builds. Ghostty 1.4.0 is universal.
 
-I measured idle use over 30 seconds on one Mac. Termy 1.33.1 ran with the empty Hosts page rendered offscreen. Termius 10.1.0 and Ghostty 1.3.1 had open windows. Figures show median physical memory and average CPU as a percentage of one core, including app helpers and excluding shells.
+Idle figures show median physical memory and average CPU use over 30 seconds on one Mac running Termy 1.33.1, Termius 10.1.0 and Ghostty 1.3.1. They include app helpers and exclude shells.
 
 ## What I put in this
 
