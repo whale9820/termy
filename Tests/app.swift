@@ -209,6 +209,8 @@ struct AppCheck {
         let image = folder.appending(path: "image.sh"), result = folder.appending(path: "result")
         let program = """
         import os, sys, termios, tty, tempfile, base64, select
+        assert os.environ["CLAUDE_CODE_FORCE_TERMINAL_IMAGES"] == "1"
+        assert os.path.isfile(os.environ["CLAUDE_CODE_PLUGIN_DIRS"])
         tty.setraw(0)
         def ask(control, payload):
             os.write(1, b"\\x1b_G" + control + b";" + base64.b64encode(payload) + b"\\x1b\\\\")

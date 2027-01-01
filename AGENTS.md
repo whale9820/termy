@@ -42,6 +42,7 @@ Termy is a small native macOS SSH manager. Keep it fast to open and economical w
 
 ## Versioning and CLI
 
+- Termy 1.34.0 previews PNG files in local Claude Code replies. The build packages `Assets/ClaudeImages` as a zip so Claude Code can load the mod without writing into the signed app. Run `claude plugin test Assets/ClaudeImages` when changing it.
 - Termy 1.33.0 adds splits, a quick terminal, themes, fonts, GPU rendering, larger Kitty graphics, scrollback search, zsh shell integration and Secure Keyboard Entry.
 - Termy 1.32.0 also marks tabs when their AI chat finishes, stops on an error or needs approval.
 - Termy 1.31.0 marks tabs that ring the bell or send a notification with a red dot and counts them on the Dock icon.

@@ -299,6 +299,9 @@ final class Session: TerminalViewDelegate {
         case .local:
             let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
             environment += ["SHELL=" + shell, "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR=" + NSTemporaryDirectory()]
+            if let plugin = Bundle.main.path(forResource: "ClaudeImages", ofType: "zip") {
+                environment += ["CLAUDE_CODE_PLUGIN_DIRS=" + plugin, "CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1"]
+            }
             if Preferences.shellIntegration, shell.hasSuffix("/zsh"), let folder = Self.zshIntegration,
                FileManager.default.isReadableFile(atPath: folder.appending(path: ".zshenv").path) {
                 environment.append("ZDOTDIR=" + folder.path)

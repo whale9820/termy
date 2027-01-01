@@ -21,9 +21,14 @@ A native macOS SSH manager that used **21 MB of RAM** in an idle test.
 - Local and serial terminals
 - Splits, a quick terminal on a global shortcut, scrollback search and over 1,300 themes
 - GPU rendering with Kitty graphics and keyboard support for terminal games and image viewers
+- Inline PNG previews in local Claude Code replies through a bundled display mod
 - An (optionally agentic) AI agent that can run commands on the server
 - A [command line client](CLI.md) for macOS and Linux that share the same host format
 - Updates automatically fetched from GitHub
+
+## Claude Code images
+
+In a local tab, ask Claude Code to put the absolute path to a PNG on its own line. Termy’s bundled mod shows up to three previews below the reply for images in the working directory or Claude’s scratchpad. It also accepts Markdown image links on their own lines. It leaves Claude’s settings alone. To start a session without the mod, run `env -u CLAUDE_CODE_PLUGIN_DIRS -u CLAUDE_CODE_FORCE_TERMINAL_IMAGES claude`.
 
 ## Install
 
