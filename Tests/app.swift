@@ -97,6 +97,21 @@ struct AppCheck {
         precondition(!tabs[0].attention && dots() == 0, "showing a tab clears its mark")
         tabs[1].terminal.feed(text: "\u{1b}]9;Done\u{07}")
         wait("a notification marks its background tab") { tabs[1].attention && dots() == 1 }
+        let chat = ChatPanel(tabs[0], settings: {})
+        func receive(_ answer: ChatMessage) {
+            let turn = ChatPanel.Turn("Check", attachments: [], shared: false, model: "test")
+            chat.turns = [turn]
+            chat.receive(answer, for: turn)
+        }
+        workspace.show(tabs[1])
+        receive(ChatMessage(role: "assistant", content: "Done"))
+        precondition(tabs[0].attention && dots() == 1, "a finished AI reply marks its background tab")
+        workspace.show(tabs[0])
+        workspace.show(tabs[1])
+        receive(ChatMessage(role: "assistant", content: "", command: "rm demo"))
+        precondition(tabs[0].attention && dots() == 1, "a command waiting for approval marks its background tab")
+        workspace.show(tabs[0])
+        tabs[1].onAttention?()
         workspace.setFrameSize(NSSize(width: 380, height: 590))
         precondition(dots() == 1, "the session menu shows marks of hidden tabs")
         workspace.closeSession(tabs[1])

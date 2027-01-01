@@ -529,12 +529,13 @@ final class ChatPanel: Surface, NSTextViewDelegate, QLPreviewPanelDataSource {
                 notice = error.localizedDescription
                 cancel()
                 render(bottom: true)
+                session?.onAttention?()
             }
         }
         render(bottom: true, reveal: true)
     }
 
-    private func receive(_ answer: ChatMessage, for turn: Turn) {
+    func receive(_ answer: ChatMessage, for turn: Turn) {
         turn.partial = ""
         turn.activity = ""
         turn.elapsed += Date().timeIntervalSince(phaseStart)
@@ -558,6 +559,7 @@ final class ChatPanel: Surface, NSTextViewDelegate, QLPreviewPanelDataSource {
         } else {
             returnQueued(turn)
             render(reveal: true)
+            session?.onAttention?()
         }
     }
 
@@ -595,6 +597,7 @@ final class ChatPanel: Surface, NSTextViewDelegate, QLPreviewPanelDataSource {
             guard force || turn.mode.allows(exec.call, harness: turn.separate) else {
                 turn.activity = ""
                 render(reveal: true)
+                session?.onAttention?()
                 return
             }
             guard session?.readyForChat == true else {
@@ -621,6 +624,7 @@ final class ChatPanel: Surface, NSTextViewDelegate, QLPreviewPanelDataSource {
             returnQueued(turn)
             notice = turn.separate ? "Stopped after three failed tool attempts." : "Stopped after three failed command attempts."
             render(bottom: true)
+            session?.onAttention?()
             return
         }
         let steers = Array(turn.queued.prefix { pendingProvider == nil || agent.session?.canSteer($0) == true })
