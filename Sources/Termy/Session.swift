@@ -75,6 +75,7 @@ enum Destination: Equatable {
 final class Session: TerminalViewDelegate {
     let destination: Destination
     let terminal: RemoteTerminal
+    private let kittyWindowID = Int32.random(in: 1 ... .max)
     private let directory: String?
     static var zshIntegration = Bundle.main.resourceURL?.appending(path: "zsh")
     private(set) var controlPath = ""
@@ -276,6 +277,7 @@ final class Session: TerminalViewDelegate {
     private func launch() {
         var environment = Terminal.getEnvironmentVariables()
         environment.append("TERM_PROGRAM=Termy")
+        if destination.isShell { environment.append("KITTY_WINDOW_ID=\(kittyWindowID)") }
         if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
             environment.append("TERM_PROGRAM_VERSION=" + version)
         }
@@ -285,7 +287,7 @@ final class Session: TerminalViewDelegate {
         switch destination {
         case .ssh(let host, _):
             environment += host.askpassEnvironment.map { $0.key + "=" + $0.value }
-            var args = ["-o", "ControlMaster=yes", "-o", "ControlPersist=5", "-o", "ControlPath=" + controlPath] + host.arguments
+            var args = ["-o", "SendEnv=KITTY_WINDOW_ID", "-o", "ControlMaster=yes", "-o", "ControlPersist=5", "-o", "ControlPath=" + controlPath] + host.arguments
             if let logFile {
                 args = ["-E", logFile.path, "-o", "LogLevel=DEBUG"] + args
             }

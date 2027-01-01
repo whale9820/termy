@@ -203,12 +203,19 @@ struct AppCheck {
             reply = b""
             while not reply.endswith(b"\\x1b\\\\") and select.select([0], [], [], 10)[0]: reply += os.read(0, 4096)
             return reply
+        if int(os.getenv("KITTY_WINDOW_ID", "0")) > 0:
+            png = b"\(try Data(contentsOf: URL(fileURLWithPath: "Assets/OpenAI.png")).base64EncodedString())"
+            for start in range(0, len(png), 4096):
+                control = b"a=T,t=d,f=100,c=10,r=5,i=8,C=1," if start == 0 else b""
+                more = b"1" if start + 4096 < len(png) else b"0"
+                os.write(1, b"\\x1b_G" + control + b"q=2,m=" + more + b";" + png[start:start+4096] + b"\\x1b\\\\")
+        preview = ask(b"a=p,i=8,c=10,r=5,C=1", b"")
         fd, path = tempfile.mkstemp(prefix="tty-graphics-protocol")
         os.write(fd, b"\\x20\\x40\\x80\\xff" * (2880 * 1600))
         replies = [ask(b"a=T,f=32,s=2880,v=1600,i=7,t=t", path.encode()), ask(b"a=p,i=7", b"")]
         os.write(1, b"\\x1b[>11u\\x1b[?u")
         keys = os.read(0, 100)
-        open("\(result.path).part", "wb").write(b"|".join(replies + [keys]))
+        open("\(result.path).part", "wb").write(b"|".join(replies + [keys, preview]))
         os.rename("\(result.path).part", "\(result.path)")
         """
         let script = folder.appending(path: "image.py")
@@ -221,7 +228,8 @@ struct AppCheck {
         viewer.start()
         wait("the image program gets its replies") { FileManager.default.fileExists(atPath: result.path) }
         let reply = String(decoding: try Data(contentsOf: result), as: UTF8.self)
-        precondition(reply.components(separatedBy: ";OK").count == 3 && reply.contains("[?11u"),
+        precondition(reply.contains("i=8;OK"), "terminal apps detect Kitty graphics and can place a chunked PNG: \(reply.debugDescription)")
+        precondition(reply.components(separatedBy: ";OK").count == 4 && reply.contains("[?11u"),
                      "a Retina frame stays stored and key releases can be reported: \(reply.debugDescription)")
     }
 
