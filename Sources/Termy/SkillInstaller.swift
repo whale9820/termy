@@ -37,12 +37,11 @@ struct SkillInstaller {
         SkillTarget(id: "agents", name: "Agents (Shared)", relativePath: ".agents/skills", rootPath: ".agents"),
         SkillTarget(id: "claude", name: "Claude Code", relativePath: ".claude/skills", rootPath: ".claude"),
         SkillTarget(id: "codex", name: "Codex", relativePath: ".codex/skills", rootPath: ".codex"),
-        SkillTarget(id: "cursor", name: "Cursor", relativePath: ".cursor/skills", rootPath: ".cursor"),
         SkillTarget(id: "antigravity", name: "Antigravity", relativePath: ".gemini/config/skills", rootPath: ".gemini/config"),
-        SkillTarget(id: "gemini", name: "Gemini CLI", relativePath: ".gemini/skills", rootPath: ".gemini"),
         SkillTarget(id: "opencode", name: "OpenCode", relativePath: ".config/opencode/skills", rootPath: ".config/opencode"),
         SkillTarget(id: "copilot", name: "GitHub Copilot", relativePath: ".copilot/skills", rootPath: ".copilot"),
-        SkillTarget(id: "windsurf", name: "Windsurf", relativePath: ".codeium/windsurf/skills", rootPath: ".codeium/windsurf")
+        SkillTarget(id: "grok", name: "Grok", relativePath: ".grok/skills", rootPath: ".grok"),
+        SkillTarget(id: "devin", name: "Devin", relativePath: ".config/devin/skills", rootPath: ".config/devin")
     ]
 
     static var bundledContent: Data? {
