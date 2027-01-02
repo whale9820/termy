@@ -91,6 +91,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         workspace.dropdown.register()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.async { self.workspace.updater.reauthorize() }
     }
 
     @objc func toggleSecureInput(_ sender: NSMenuItem) {

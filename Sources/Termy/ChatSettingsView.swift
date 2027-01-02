@@ -17,6 +17,14 @@ enum Preferences {
         get { UserDefaults.standard.object(forKey: "checkUpdates") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "checkUpdates") }
     }
+    static var askReauthorize: Bool {
+        get { UserDefaults.standard.object(forKey: "askReauthorize") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "askReauthorize") }
+    }
+    static var authorizedVersion: String {
+        get { UserDefaults.standard.string(forKey: "authorizedVersion") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "authorizedVersion") }
+    }
     static var theme: String {
         get { UserDefaults.standard.string(forKey: "theme") ?? Theme.standard }
         set { UserDefaults.standard.set(newValue, forKey: "theme") }
@@ -77,6 +85,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
     private let share = NSSwitch()
     private let separate = NSSwitch()
     private let updates = NSSwitch()
+    private let reauthorize = NSSwitch()
     let themes = NSPopUpButton()
     private let fonts = NSPopUpButton()
     private let gpu = NSSwitch()
@@ -247,6 +256,14 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         updates.controlSize = .small
         updates.setAccessibilityLabel("Check for updates")
         generalPage.put(updates, 334, 276, 38, 24)
+        generalPage.put(Surface(.line), 0, 322, 372, 1)
+        generalPage.put(settingLabel("Ask to reauthorize permissions", 13, .medium), 0, 336, 300, 20)
+        generalPage.put(settingLabel("Offer once after each update.", 12, .regular, .secondary), 0, 356, 328, 18)
+        reauthorize.state = Preferences.askReauthorize ? .on : .off
+        reauthorize.controlSize = .small
+        reauthorize.setAccessibilityLabel("Ask to reauthorize permissions")
+        generalPage.put(reauthorize, 334, 342, 38, 24)
+        let authorize = generalPage.put(Button("Reauthorize now", bg: .field, radius: 6) { Updater.requestPermissions() }, 0, 382, 132, 30)
 
         themes.addItem(withTitle: Theme.standard)
         themes.selectItem(at: 0)
@@ -292,7 +309,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
         let save = put(Button("Save", bg: .blueAccent, radius: 6) { [weak self] in self?.save() }, 480, height - 44, 76, 30)
         cancel.keyEquivalent = "\u{1b}"
         save.keyEquivalent = "\r"
-        for button in [cancel, save, remove, test, visit] { button.caption?.font = .systemFont(ofSize: 13, weight: .medium) }
+        for button in [cancel, save, remove, test, visit, authorize] { button.caption?.font = .systemFont(ofSize: 13, weight: .medium) }
         url.delegate = self
         key.delegate = self
         url.setAccessibilityLabel("Base URL")
@@ -695,6 +712,7 @@ final class ChatSettingsView: Surface, NSTextFieldDelegate {
             Preferences.shareScreen = share.state == .on
             Preferences.separateShell = separate.state == .on
             Preferences.checkUpdates = updates.state == .on
+            Preferences.askReauthorize = reauthorize.state == .on
             end(.OK)
         } catch {
             if chatPage.isHidden { select(ChatSettings.presets.firstIndex { $0.url == draft.baseURL } ?? ChatSettings.presets.count - 1) }

@@ -758,6 +758,10 @@ func updates() throws {
     try Updater.replace(installed, with: staged)
     assert(!FileManager.default.fileExists(atPath: installed.appending(path: "old").path))
     try shell("codesign --verify --strict \"$0/installed/Termy.app\"")
+    try shell("mkdir -p \"$0/home/Library/CloudStorage/Drive\" \"$0/volumes/Disk\" \"$0/volumes/.hidden\"")
+    let home = folder.appending(path: "home")
+    assert(Updater.protectedFolders(home: home, volumes: folder.appending(path: "volumes")).map { $0.path.replacingOccurrences(of: folder.path, with: "") }
+        == ["/home/Desktop", "/home/Documents", "/home/Downloads", "/home/Library/Mobile Documents/com~apple~CloudDocs", "/home/Library/CloudStorage/Drive", "/volumes/Disk"])
 }
 try updates()
 

@@ -128,6 +128,34 @@ final class Updater {
         }
     }
 
+    func reauthorize() {
+        guard let current, Preferences.askReauthorize, Preferences.authorizedVersion != current else { return }
+        Preferences.authorizedVersion = current
+        let alert = NSAlert()
+        alert.messageText = "Reauthorize permissions?"
+        alert.informativeText = "macOS forgets Termy’s file permissions with each new version. Termy can ask for them all now, so commands aren’t interrupted later: Desktop, Documents, Downloads, cloud storage and connected drives."
+        for title in ["Yes", "No", "Never Ask Again"] { alert.addButton(withTitle: title) }
+        alert.buttons[1].keyEquivalent = "\u{1b}"
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: Self.requestPermissions()
+        case .alertThirdButtonReturn: Preferences.askReauthorize = false
+        default: break
+        }
+    }
+
+    nonisolated static func requestPermissions() {
+        Task.detached {
+            for folder in protectedFolders() { _ = try? FileManager.default.contentsOfDirectory(atPath: folder.path) }
+        }
+    }
+
+    nonisolated static func protectedFolders(home: URL = FileManager.default.homeDirectoryForCurrentUser, volumes: URL = URL(fileURLWithPath: "/Volumes")) -> [URL] {
+        let fixed = ["Desktop", "Documents", "Downloads", "Library/Mobile Documents/com~apple~CloudDocs"].map { home.appending(path: $0) }
+        return fixed + [home.appending(path: "Library/CloudStorage"), volumes].flatMap { parent in
+            ((try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted().map { parent.appending(path: $0) }
+        }
+    }
+
     func install() {
         guard !busy, let release else { return }
         guard confirm("Update to Termy \(release.version)?", "Termy downloads the update from GitHub, then restarts to finish.", "Update") else { return }
